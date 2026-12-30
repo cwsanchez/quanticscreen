@@ -1,169 +1,104 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Loader2,
   Scale,
-  Sparkles,
   X,
   TrendingUp,
   Target,
   Shield,
   Zap,
   BarChart3,
-  Newspaper,
   AlertCircle,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
-import {
-  formatLarge,
-  getFloat,
-  processStock,
-  PRESETS,
-  DEFAULT_WEIGHTS,
-  DEFAULT_METRICS,
-} from '@/lib/processor';
+import { EMPTY, formatLarge, formatMoney, formatNumber, formatPercent } from '@/lib/format';
+import { computeRankings, getRankingCategories, RANKING_PRESETS } from '@/lib/rankings';
+import { useLocalStorageList } from '@/lib/useLocalStorageList';
+import { DataFreshness } from '@/components/DataFreshness';
 import { GlobalSearch } from '@/components/GlobalSearch';
-import { NewsHeadlineItem } from '@/components/StockNews';
-import type {
-  AiReview,
-  PriceHistoryPoint,
-  ProcessedResult,
-  StockMetrics,
-  StockNews,
-} from '@/types';
+import type { ProcessedResult, Rankings, StockFetchResponse, StockMetrics } from '@/types';
 
 // --------------------------------------------------------------------------------------------
 // Data types + persistence
 // --------------------------------------------------------------------------------------------
 
+/** A finished load. Symbols without an entry are still loading. */
 interface CompareData {
-  symbol: string;
   processed: ProcessedResult | null;
-  history: PriceHistoryPoint[];
-  aiReview: AiReview | null;
-  news: StockNews | null;
-  loading: boolean;
+  stale: boolean;
   error: string | null;
 }
 
 const MAX_COMPARE = 4;
 const STORAGE_KEY = 'qs_compare_symbols';
 
-function loadStoredSymbols(): string[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter((s) => typeof s === 'string').slice(0, MAX_COMPARE);
-  } catch {
-    return [];
-  }
-}
-
-function saveStoredSymbols(symbols: string[]) {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(symbols));
-  } catch {
-    /* ignore */
-  }
-}
-
 // --------------------------------------------------------------------------------------------
 // Metric row definitions
 // --------------------------------------------------------------------------------------------
 
-type MetricFormatter = (metrics: StockMetrics) => string;
-
 interface MetricDef {
   label: string;
-  format: MetricFormatter;
+  format: (metrics: StockMetrics) => string;
   /** Numerical extractor so we can highlight best/worst across the comparison. */
   value?: (metrics: StockMetrics) => number | null;
-  /** +1 = higher is better, -1 = lower is better, 0 = no coloring */
-  direction?: 1 | -1 | 0;
+  /** +1 = higher is better, -1 = lower is better */
+  direction?: 1 | -1;
 }
 
-const formatMoney = (v: number) => `$${v.toFixed(2)}`;
-const formatNum = (v: number, digits = 2) => v.toFixed(digits);
-const formatPct = (v: number) => `${v.toFixed(2)}%`;
+/** Zero or negative valuation multiples aren't comparable, so leave them unranked. */
+const positive = (v: number | null) => (v !== null && v > 0 ? v : null);
 
 const metricDefs: MetricDef[] = [
-  {
-    label: 'Price',
-    format: (m) => (m['Current Price'] !== 'N/A' ? formatMoney(Number(m['Current Price'])) : '—'),
-  },
-  {
-    label: 'Volume',
-    format: (m) => (m['Average Volume'] !== 'N/A' ? formatLarge(Number(m['Average Volume'])) : '—'),
-  },
+  { label: 'Price', format: (m) => formatMoney(m['Current Price']) },
+  { label: 'Volume', format: (m) => formatLarge(m['Average Volume']) },
   {
     label: 'P/E',
-    format: (m) => (m['P/E'] !== 'N/A' ? formatNum(Number(m['P/E']), 1) : '—'),
-    value: (m) => (m['P/E'] !== 'N/A' && Number(m['P/E']) > 0 ? Number(m['P/E']) : null),
+    format: (m) => formatNumber(m['P/E'], 1),
+    value: (m) => positive(m['P/E']),
     direction: -1,
   },
   {
     label: 'Fwd P/E',
-    format: (m) => (m['Forward P/E'] !== 'N/A' ? formatNum(Number(m['Forward P/E']), 1) : '—'),
-    value: (m) => (m['Forward P/E'] !== 'N/A' && Number(m['Forward P/E']) > 0 ? Number(m['Forward P/E']) : null),
+    format: (m) => formatNumber(m['Forward P/E'], 1),
+    value: (m) => positive(m['Forward P/E']),
     direction: -1,
   },
   {
     label: 'PEG',
-    format: (m) => (m.PEG !== 'N/A' ? formatNum(Number(m.PEG), 2) : '—'),
-    value: (m) => (m.PEG !== 'N/A' && Number(m.PEG) > 0 ? Number(m.PEG) : null),
+    format: (m) => formatNumber(m.PEG),
+    value: (m) => positive(m.PEG),
     direction: -1,
   },
   {
     label: 'Revenue Growth',
-    format: (m) => (m['Revenue Growth'] !== 'N/A' ? formatPct(Number(m['Revenue Growth'])) : '—'),
-    value: (m) => (m['Revenue Growth'] !== 'N/A' ? Number(m['Revenue Growth']) : null),
+    format: (m) => formatPercent(m['Revenue Growth']),
+    value: (m) => m['Revenue Growth'],
     direction: 1,
   },
   {
     label: 'Earnings Growth',
-    format: (m) => (m['Earnings Growth'] !== 'N/A' ? formatPct(Number(m['Earnings Growth'])) : '—'),
-    value: (m) => (m['Earnings Growth'] !== 'N/A' ? Number(m['Earnings Growth']) : null),
+    format: (m) => formatPercent(m['Earnings Growth']),
+    value: (m) => m['Earnings Growth'],
     direction: 1,
   },
   {
     label: 'Div Yield',
-    format: (m) => (m['Dividend Yield'] !== 'N/A' ? formatPct(Number(m['Dividend Yield'])) : '—'),
-    value: (m) => (m['Dividend Yield'] !== 'N/A' ? Number(m['Dividend Yield']) : null),
+    format: (m) => formatPercent(m['Dividend Yield']),
+    value: (m) => m['Dividend Yield'],
     direction: 1,
   },
-  {
-    label: 'Beta',
-    format: (m) => (m.Beta !== 'N/A' ? formatNum(Number(m.Beta), 2) : '—'),
-  },
-  {
-    label: 'EV',
-    format: (m) => (m.EV !== 'N/A' ? formatLarge(Number(m.EV)) : '—'),
-  },
+  { label: 'Beta', format: (m) => formatNumber(m.Beta) },
+  { label: 'EV', format: (m) => formatLarge(m.EV) },
 ];
 
 // --------------------------------------------------------------------------------------------
 // Helpers
 // --------------------------------------------------------------------------------------------
-
-function verdictStyle(verdict: string | null | undefined): string {
-  const v = (verdict ?? '').toLowerCase();
-  if (v.includes('strong buy'))
-    return 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400';
-  if (v.includes('buy')) return 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400';
-  if (v.includes('strong sell'))
-    return 'bg-red-500/15 border-red-500/40 text-red-400';
-  if (v.includes('sell')) return 'bg-red-500/10 border-red-500/30 text-red-400';
-  if (v.includes('hold')) return 'bg-amber-500/10 border-amber-500/30 text-amber-400';
-  return 'bg-muted/40 border-border/40 text-muted-foreground';
-}
 
 function sentimentStyle(s: string | null | undefined): string {
   const v = (s ?? '').toLowerCase();
@@ -172,60 +107,17 @@ function sentimentStyle(s: string | null | undefined): string {
   return 'text-muted-foreground';
 }
 
-// --------------------------------------------------------------------------------------------
-// Data fetching hook
-// --------------------------------------------------------------------------------------------
-
-interface PrimaryBundle {
-  processed: ProcessedResult | null;
-  history: PriceHistoryPoint[];
-  aiReview: AiReview | null;
-  error: string | null;
-}
-
-async function fetchPrimaryBundle(symbol: string): Promise<PrimaryBundle> {
-  const result: PrimaryBundle = {
-    processed: null,
-    history: [],
-    aiReview: null,
-    error: null,
-  };
+async function fetchCompareData(symbol: string): Promise<CompareData> {
   try {
-    const res = await fetch(`/api/stocks/fetch?ticker=${symbol}`);
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      result.error = data?.error ?? `Failed to load ${symbol}`;
-      return result;
+    const res = await fetch(`/api/stocks/fetch?ticker=${encodeURIComponent(symbol)}`);
+    const body = await res.json().catch(() => null);
+    if (!res.ok || !body) {
+      return { processed: null, stale: false, error: body?.error ?? `Failed to load ${symbol}` };
     }
-    const data = await res.json();
-    result.processed = (data.processed as ProcessedResult) ?? null;
-    result.history = (data.history as PriceHistoryPoint[]) ?? [];
-    result.aiReview = (data.aiReview as AiReview | null) ?? null;
+    const { processed, stale } = body as StockFetchResponse;
+    return { processed, stale, error: null };
   } catch {
-    result.error = `Network error loading ${symbol}`;
-  }
-  return result;
-}
-
-async function fetchAiReview(symbol: string): Promise<AiReview | null> {
-  try {
-    const res = await fetch(`/api/ai/review/${symbol}`);
-    if (!res.ok) return null;
-    const data = await res.json();
-    return (data.review as AiReview | null) ?? null;
-  } catch {
-    return null;
-  }
-}
-
-async function fetchNews(symbol: string): Promise<StockNews | null> {
-  try {
-    const res = await fetch(`/api/ai/news/${symbol}`);
-    if (!res.ok) return null;
-    const data = await res.json();
-    return (data.news as StockNews | null) ?? null;
-  } catch {
-    return null;
+    return { processed: null, stale: false, error: `Network error loading ${symbol}` };
   }
 }
 
@@ -233,8 +125,8 @@ async function fetchNews(symbol: string): Promise<StockNews | null> {
 // Sub-components
 // --------------------------------------------------------------------------------------------
 
-function PriceRangeBar({ price, high, low }: { price: number; high: number; low: number }) {
-  if (!Number.isFinite(price) || !Number.isFinite(high) || !Number.isFinite(low) || high <= low) {
+function PriceRangeBar({ price, high, low }: { price: number | null; high: number | null; low: number | null }) {
+  if (price === null || high === null || low === null || high <= low) {
     return null;
   }
   const pct = Math.max(2, Math.min(98, ((price - low) / (high - low)) * 100));
@@ -293,175 +185,73 @@ function FactorScoreTile({
 // --------------------------------------------------------------------------------------------
 
 export default function ComparePage() {
-  const [symbols, setSymbols] = useState<string[]>([]);
+  const [storedSymbols, setSymbols] = useLocalStorageList(STORAGE_KEY);
+  const symbols = useMemo(() => (storedSymbols ?? []).slice(0, MAX_COMPARE), [storedSymbols]);
   const [dataMap, setDataMap] = useState<Record<string, CompareData>>({});
-  const [rankings, setRankings] = useState<Record<string, Record<string, string>>>({});
-  const [rankingsLoading, setRankingsLoading] = useState(false);
-  const [initialLoaded, setInitialLoaded] = useState(false);
+  const requested = useRef(new Set<string>());
+  const [universe, setUniverse] = useState<{ key: string; results: ProcessedResult[] } | null>(null);
 
-  // Hydrate from localStorage on mount.
-  useEffect(() => {
-    const stored = loadStoredSymbols();
-    setSymbols(stored);
-    setInitialLoaded(true);
-  }, []);
-
-  useEffect(() => {
-    if (initialLoaded) saveStoredSymbols(symbols);
-  }, [symbols, initialLoaded]);
-
-  const addSymbol = useCallback((sym: string) => {
+  const addSymbol = (sym: string) => {
     const upper = sym.toUpperCase();
-    setSymbols((prev) => {
-      if (prev.includes(upper)) return prev;
-      if (prev.length >= MAX_COMPARE) return prev;
-      return [...prev, upper];
-    });
-  }, []);
+    if (symbols.includes(upper) || symbols.length >= MAX_COMPARE) return;
+    setSymbols([...symbols, upper]);
+  };
 
-  const removeSymbol = useCallback((sym: string) => {
-    setSymbols((prev) => prev.filter((s) => s !== sym));
+  const removeSymbol = (sym: string) => {
+    setSymbols(symbols.filter((s) => s !== sym));
+    // Forget the result so adding the symbol again retries the request.
+    requested.current.delete(sym);
     setDataMap((prev) => {
       const next = { ...prev };
       delete next[sym];
       return next;
     });
-    setRankings((prev) => {
-      const next = { ...prev };
-      delete next[sym];
-      return next;
-    });
-  }, []);
+  };
 
-  const clearAll = useCallback(() => {
+  const clearAll = () => {
     setSymbols([]);
+    requested.current.clear();
     setDataMap({});
-    setRankings({});
-  }, []);
+  };
 
-  // Fetch primary bundle for any new symbols (quick). News + AI review load in
-  // the background afterwards so the page doesn't block waiting on them.
+  // Load each newly added symbol once.
   useEffect(() => {
+    for (const sym of symbols) {
+      if (requested.current.has(sym)) continue;
+      requested.current.add(sym);
+      fetchCompareData(sym).then((result) => {
+        setDataMap((prev) => ({ ...prev, [sym]: result }));
+      });
+    }
+  }, [symbols]);
+
+  // Loading a symbol can add it to the database, so reload the ranking universe
+  // whenever the set of loaded symbols changes.
+  const loadedKey = symbols.filter((s) => dataMap[s]?.processed).join(',');
+
+  useEffect(() => {
+    if (!loadedKey) return;
     let cancelled = false;
-    symbols.forEach(async (sym) => {
-      if (dataMap[sym]) return;
-      setDataMap((prev) => ({
-        ...prev,
-        [sym]: {
-          symbol: sym,
-          processed: null,
-          history: [],
-          aiReview: null,
-          news: null,
-          loading: true,
-          error: null,
-        },
-      }));
-
-      const primary = await fetchPrimaryBundle(sym);
-      if (cancelled) return;
-
-      setDataMap((prev) => ({
-        ...prev,
-        [sym]: {
-          symbol: sym,
-          processed: primary.processed,
-          history: primary.history,
-          aiReview: primary.aiReview,
-          news: null,
-          loading: false,
-          error: primary.error,
-        },
-      }));
-
-      // Kick off secondary loaders in parallel.
-      if (!primary.error) {
-        if (!primary.aiReview) {
-          fetchAiReview(sym).then((review) => {
-            if (cancelled || !review) return;
-            setDataMap((prev) =>
-              prev[sym]
-                ? { ...prev, [sym]: { ...prev[sym]!, aiReview: review } }
-                : prev
-            );
-          });
-        }
-        fetchNews(sym).then((news) => {
-          if (cancelled || !news) return;
-          setDataMap((prev) =>
-            prev[sym] ? { ...prev, [sym]: { ...prev[sym]!, news } } : prev
-          );
-        });
-      }
-    });
+    fetch('/api/stocks/process?preset=Overall')
+      .then(async (res) => (res.ok ? (await res.json()).results : []))
+      .catch(() => [])
+      .then((results: ProcessedResult[]) => {
+        if (!cancelled) setUniverse({ key: loadedKey, results });
+      });
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [symbols.join(',')]);
+  }, [loadedKey]);
 
-  // Compute rankings for loaded stocks.
-  const loadedSymbols = useMemo(
-    () =>
-      symbols.filter((s) => dataMap[s] && !dataMap[s].loading && dataMap[s].processed),
-    [symbols, dataMap]
-  );
-
-  useEffect(() => {
-    if (loadedSymbols.length === 0) return;
-    let cancelled = false;
-    setRankingsLoading(true);
-    (async () => {
-      try {
-        const res = await fetch('/api/stocks/process?preset=Overall');
-        if (!res.ok) return;
-        const { results } = (await res.json()) as { results: ProcessedResult[] };
-        if (cancelled) return;
-        const next: Record<string, Record<string, string>> = {};
-        for (const sym of loadedSymbols) {
-          const entry = dataMap[sym];
-          if (!entry?.processed) continue;
-          const targetCap = entry.processed.cap_category;
-          const targetSector = entry.processed.metrics.Sector ?? 'N/A';
-          const capHeader = targetCap !== 'N/A' ? targetCap : 'Unknown';
-          const sectorHeader = targetSector !== 'N/A' ? targetSector : 'Unknown';
-          const stockRanks: Record<string, string> = {};
-          for (const preset of ['Value', 'Growth', 'Momentum', 'Quality'] as const) {
-            const logic = PRESETS[preset];
-            const processed = results.map((r) =>
-              processStock(r.metrics, DEFAULT_WEIGHTS, DEFAULT_METRICS, logic)
-            );
-            processed.sort((a, b) => b.final_score - a.final_score);
-            const rankAll = processed.findIndex((p) => p.metrics.Ticker === sym) + 1;
-            stockRanks[`${preset}_All`] = rankAll > 0 ? `${rankAll}/${processed.length}` : 'N/A';
-            const filteredCap = processed.filter((p) => p.cap_category === targetCap);
-            if (filteredCap.length > 0) {
-              const rankCap = filteredCap.findIndex((p) => p.metrics.Ticker === sym) + 1;
-              stockRanks[`${preset}_${capHeader}`] =
-                rankCap > 0 ? `${rankCap}/${filteredCap.length}` : 'N/A';
-            }
-            const filteredSector = processed.filter((p) => p.metrics.Sector === targetSector);
-            if (filteredSector.length > 0) {
-              const rankSector =
-                filteredSector.findIndex((p) => p.metrics.Ticker === sym) + 1;
-              stockRanks[`${preset}_${sectorHeader}`] =
-                rankSector > 0 ? `${rankSector}/${filteredSector.length}` : 'N/A';
-            }
-          }
-          next[sym] = stockRanks;
-        }
-        if (!cancelled) setRankings(next);
-      } catch {
-        /* ignore */
-      } finally {
-        if (!cancelled) setRankingsLoading(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loadedSymbols.join(',')]);
+  const rankingsLoading = loadedKey !== '' && universe?.key !== loadedKey;
+  const rankings = useMemo(() => {
+    const next: Record<string, Rankings> = {};
+    for (const sym of symbols) {
+      const target = dataMap[sym]?.processed;
+      if (target && universe) next[sym] = computeRankings(target, universe.results);
+    }
+    return next;
+  }, [symbols, dataMap, universe]);
 
   // ------------------------------------------------------------------------
   // Render helpers per-row (metrics) that know about highlighting best/worst
@@ -479,6 +269,10 @@ export default function ComparePage() {
   // ------------------------------------------------------------------------
   // Empty state
   // ------------------------------------------------------------------------
+  if (storedSymbols === null) {
+    return <Skeleton className="h-64 w-full" />;
+  }
+
   if (symbols.length === 0) {
     return (
       <div className="mx-auto max-w-3xl py-12">
@@ -488,8 +282,8 @@ export default function ComparePage() {
           </div>
           <h1 className="mt-4 text-3xl font-bold tracking-tight">Stock Comparison</h1>
           <p className="mt-2 text-base text-muted-foreground">
-            Line up 2 – {MAX_COMPARE} stocks side by side to compare price, factor scores,
-            AI verdicts, flags, and recent news.
+            Line up 2 – {MAX_COMPARE} stocks side by side to compare price, valuation,
+            growth, factor scores, and rankings.
           </p>
         </div>
         <Card className="border-border/30 bg-card/30">
@@ -561,7 +355,7 @@ export default function ComparePage() {
       <div className={`grid gap-4 ${gridColsClass}`}>
         {comparisonCols.map((sym) => {
           const d = dataMap[sym];
-          if (!d || d.loading) {
+          if (!d) {
             return (
               <Card key={sym} className="border-border/30 bg-card/30">
                 <CardContent className="p-4 space-y-3">
@@ -589,9 +383,12 @@ export default function ComparePage() {
             );
           }
           const m = d.processed.metrics;
-          const price = getFloat(m, 'Current Price');
-          const high52 = getFloat(m, '52W High');
-          const low52 = getFloat(m, '52W Low');
+          const price = m['Current Price'];
+          const high52 = m['52W High'];
+          const pctFromHigh =
+            price !== null && high52 !== null && high52 > 0
+              ? ((price - high52) / high52) * 100
+              : null;
           return (
             <Card key={sym} className="border-border/30 bg-card/30">
               <CardContent className="space-y-3 p-4">
@@ -609,9 +406,9 @@ export default function ComparePage() {
                       </Badge>
                     </div>
                     <p className="truncate text-xs text-muted-foreground">
-                      {m['Company Name']}
+                      {m['Company Name'] ?? EMPTY}
                     </p>
-                    {m.Sector !== 'N/A' && (
+                    {m.Sector && (
                       <p className="truncate text-[10px] text-muted-foreground/70">
                         {m.Sector}
                       </p>
@@ -627,19 +424,20 @@ export default function ComparePage() {
                 </div>
 
                 <div>
-                  <p className="text-2xl font-bold tabular-nums">${price.toFixed(2)}</p>
-                  {high52 > 0 && (
+                  <p className="text-2xl font-bold tabular-nums">{formatMoney(price)}</p>
+                  {pctFromHigh !== null && (
                     <p
                       className={`text-xs font-medium ${
-                        price >= high52 ? 'text-emerald-400' : 'text-red-400'
+                        pctFromHigh >= 0 ? 'text-emerald-400' : 'text-red-400'
                       }`}
                     >
-                      {((price - high52) / high52 * 100).toFixed(2)}% from 52w high
+                      {pctFromHigh.toFixed(2)}% from 52w high
                     </p>
                   )}
                 </div>
 
-                <PriceRangeBar price={price} high={high52} low={low52} />
+                <PriceRangeBar price={price} high={high52} low={m['52W Low']} />
+                <DataFreshness timestamp={m.fetch_timestamp} stale={d.stale} />
               </CardContent>
             </Card>
           );
@@ -654,12 +452,15 @@ export default function ComparePage() {
         <CardContent className={`grid gap-4 ${gridColsClass}`}>
           {symbols.map((sym) => {
             const d = dataMap[sym];
-            if (!d || d.loading) return <Skeleton key={sym} className="h-24 w-full" />;
-            if (!d.processed) return <div key={sym} className="text-xs text-muted-foreground">—</div>;
+            if (!d) return <Skeleton key={sym} className="h-24 w-full" />;
+            if (!d.processed) return <div key={sym} className="text-xs text-muted-foreground">{EMPTY}</div>;
             const m = d.processed.metrics;
-            const price = getFloat(m, 'Current Price');
-            const target = m['Target Price'] !== 'N/A' ? Number(m['Target Price']) : null;
-            const upside = target && price > 0 ? ((target - price) / price) * 100 : null;
+            const price = m['Current Price'];
+            const target = m['Target Price'];
+            const upside =
+              target !== null && price !== null && price > 0
+                ? ((target - price) / price) * 100
+                : null;
             return (
               <div key={sym} className="rounded-lg border border-border/30 bg-card/40 p-3 space-y-2">
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
@@ -669,27 +470,27 @@ export default function ComparePage() {
                   <div>
                     <p className="text-[10px] text-muted-foreground">Rating</p>
                     <p className="text-xs font-bold uppercase">
-                      {m['Analyst Rating'] !== 'N/A' ? String(m['Analyst Rating']) : '—'}
+                      {m['Analyst Rating']?.replace(/_/g, ' ') ?? EMPTY}
                     </p>
                   </div>
                   <div>
                     <p className="text-[10px] text-muted-foreground">Sentiment</p>
                     <p className={`text-xs font-bold ${sentimentStyle(m.Sentiment)}`}>
-                      {m.Sentiment !== 'N/A' ? m.Sentiment : '—'}
+                      {m.Sentiment ?? EMPTY}
                     </p>
                   </div>
                   <div>
                     <p className="text-[10px] text-muted-foreground">Target</p>
                     <p className="text-xs font-bold tabular-nums">
-                      {target ? `$${target.toFixed(2)}` : '—'}
+                      {formatMoney(target)}
                     </p>
                     {upside !== null && (
                       <p
                         className={`text-[10px] ${
-                          upside > 0 ? 'text-emerald-400' : 'text-red-400'
+                          upside >= 0 ? 'text-emerald-400' : 'text-red-400'
                         }`}
                       >
-                        {upside.toFixed(1)}% upside
+                        {Math.abs(upside).toFixed(1)}% {upside >= 0 ? 'upside' : 'downside'}
                       </p>
                     )}
                   </div>
@@ -697,78 +498,6 @@ export default function ComparePage() {
               </div>
             );
           })}
-        </CardContent>
-      </Card>
-
-      {/* xAI Grok Analysis */}
-      <Card className="border-border/30 bg-card/30">
-        <CardHeader className="pb-2">
-          <CardTitle className="flex items-center gap-2 text-sm">
-            <Sparkles className="h-4 w-4 text-primary" /> xAI Grok Analysis
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className={`grid gap-3 ${gridColsClass}`}>
-            {symbols.map((sym) => {
-              const d = dataMap[sym];
-              if (!d || d.loading)
-                return <Skeleton key={sym} className="h-24 w-full" />;
-              const r = d.aiReview;
-              return (
-                <div
-                  key={sym}
-                  className="rounded-lg border border-border/30 bg-card/40 p-3 space-y-2"
-                >
-                  <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                    {sym}
-                  </p>
-                  {r ? (
-                    <>
-                      <div
-                        className={`rounded-md border px-2 py-1 text-xs font-bold text-center ${verdictStyle(r.verdict)}`}
-                      >
-                        {r.verdict}
-                      </div>
-                      <div>
-                        <div className="flex items-center justify-between text-[10px] text-muted-foreground">
-                          <span>Confidence</span>
-                          <span className="tabular-nums font-semibold text-foreground">
-                            {r.confidence}%
-                          </span>
-                        </div>
-                        <div className="mt-1 h-1.5 rounded-full bg-secondary">
-                          <div
-                            className="h-full rounded-full bg-primary"
-                            style={{
-                              width: `${Math.max(0, Math.min(100, r.confidence))}%`,
-                            }}
-                          />
-                        </div>
-                      </div>
-                    </>
-                  ) : (
-                    <p className="text-xs text-muted-foreground">No AI review yet.</p>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-
-          {/* Sentiment side-by-side rows */}
-          <SentimentRow
-            title="Institutional Sentiment"
-            symbols={symbols}
-            dataMap={dataMap}
-            field="institutional_sentiment"
-            gridColsClass={gridColsClass}
-          />
-          <SentimentRow
-            title="Retail Sentiment"
-            symbols={symbols}
-            dataMap={dataMap}
-            field="retail_sentiment"
-            gridColsClass={gridColsClass}
-          />
         </CardContent>
       </Card>
 
@@ -824,7 +553,7 @@ export default function ComparePage() {
                       <td className="px-4 py-2 text-xs text-muted-foreground">{def.label}</td>
                       {symbols.map((sym) => {
                         const d = dataMap[sym];
-                        const formatted = d?.processed ? def.format(d.processed.metrics) : '—';
+                        const formatted = d?.processed ? def.format(d.processed.metrics) : EMPTY;
                         const highlight =
                           bestSym === sym
                             ? 'text-emerald-400 font-semibold'
@@ -836,7 +565,7 @@ export default function ComparePage() {
                             key={sym}
                             className={`px-4 py-2 text-right text-sm tabular-nums ${highlight}`}
                           >
-                            {d?.loading ? <Skeleton className="ml-auto h-4 w-14" /> : formatted}
+                            {!d ? <Skeleton className="ml-auto h-4 w-14" /> : formatted}
                           </td>
                         );
                       })}
@@ -857,7 +586,7 @@ export default function ComparePage() {
         <CardContent className={`grid gap-3 ${gridColsClass}`}>
           {symbols.map((sym) => {
             const d = dataMap[sym];
-            if (!d || d.loading) return <Skeleton key={sym} className="h-40 w-full" />;
+            if (!d) return <Skeleton key={sym} className="h-40 w-full" />;
             const p = d.processed;
             if (!p)
               return (
@@ -919,9 +648,9 @@ export default function ComparePage() {
           {symbols.map((sym) => {
             const d = dataMap[sym];
             const ranks = rankings[sym];
-            if (!d || d.loading)
+            if (!d)
               return <Skeleton key={sym} className="h-40 w-full" />;
-            if (!ranks)
+            if (!ranks || Object.keys(ranks).length === 0)
               return (
                 <div
                   key={sym}
@@ -931,12 +660,7 @@ export default function ComparePage() {
                   {rankingsLoading ? 'Loading rankings…' : 'Not enough data to rank'}
                 </div>
               );
-            const presets = ['Value', 'Growth', 'Momentum', 'Quality'] as const;
-            const categories = Array.from(
-              new Set(
-                Object.keys(ranks).map((k) => k.split('_').slice(1).join('_'))
-              )
-            );
+            const categories = getRankingCategories(ranks);
             return (
               <div
                 key={sym}
@@ -963,7 +687,7 @@ export default function ComparePage() {
                       </tr>
                     </thead>
                     <tbody>
-                      {presets.map((preset) => (
+                      {RANKING_PRESETS.map((preset) => (
                         <tr key={preset} className="border-b border-border/20">
                           <td className="py-1 font-medium">{preset}</td>
                           {categories.map((cat) => (
@@ -971,7 +695,7 @@ export default function ComparePage() {
                               key={cat}
                               className="py-1 text-center tabular-nums"
                             >
-                              {ranks[`${preset}_${cat}`] ?? '—'}
+                              {ranks[`${preset}_${cat}`] ?? EMPTY}
                             </td>
                           ))}
                         </tr>
@@ -984,138 +708,6 @@ export default function ComparePage() {
           })}
         </CardContent>
       </Card>
-
-      {/* News summaries & headlines */}
-      <Card className="border-border/30 bg-card/30">
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm flex items-center gap-2">
-            <Newspaper className="h-4 w-4 text-primary" /> Recent News
-            <span className="text-[10px] font-normal uppercase tracking-wider text-muted-foreground">
-              Last 30 days
-            </span>
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className={`grid gap-3 ${gridColsClass}`}>
-            {symbols.map((sym) => {
-              const d = dataMap[sym];
-              if (!d || d.loading)
-                return <Skeleton key={sym} className="h-24 w-full" />;
-              const hasNews = d.news !== null;
-              return (
-                <div
-                  key={sym}
-                  className="rounded-lg border border-border/30 bg-card/40 p-3 space-y-2"
-                >
-                  <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                    {sym} · Summary
-                  </p>
-                  {hasNews ? (
-                    <p className="text-xs leading-relaxed text-foreground/90 line-clamp-6">
-                      {d.news?.summary || 'No recent news summary available.'}
-                    </p>
-                  ) : (
-                    <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                      Searching recent news…
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-
-          <div className={`grid gap-3 ${gridColsClass}`}>
-            {symbols.map((sym) => {
-              const d = dataMap[sym];
-              if (!d || d.loading)
-                return <Skeleton key={sym} className="h-24 w-full" />;
-              const hasNews = d.news !== null;
-              const headlines = d.news?.headlines ?? [];
-              return (
-                <div
-                  key={sym}
-                  className="rounded-lg border border-border/30 bg-card/40 p-3 space-y-2"
-                >
-                  <div className="flex items-center justify-between">
-                    <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                      {sym} · Top Headlines
-                    </p>
-                    <a
-                      href={`/ticker/${sym}`}
-                      className="text-[10px] text-primary hover:underline"
-                    >
-                      View stock
-                    </a>
-                  </div>
-                  {!hasNews ? (
-                    <div className="space-y-1.5">
-                      <Skeleton className="h-8 w-full" />
-                      <Skeleton className="h-8 w-full" />
-                    </div>
-                  ) : headlines.length > 0 ? (
-                    <div className="space-y-1.5">
-                      {headlines.slice(0, 3).map((h) => (
-                        <NewsHeadlineItem key={h.url} h={h} compact />
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="text-[11px] text-muted-foreground">
-                      No headlines found.
-                    </p>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </CardContent>
-      </Card>
-    </div>
-  );
-}
-
-// --------------------------------------------------------------------------------------------
-// SentimentRow: side-by-side institutional / retail sentiment snippet
-// --------------------------------------------------------------------------------------------
-
-function SentimentRow({
-  title,
-  symbols,
-  dataMap,
-  field,
-  gridColsClass,
-}: {
-  title: string;
-  symbols: string[];
-  dataMap: Record<string, CompareData>;
-  field: 'institutional_sentiment' | 'retail_sentiment';
-  gridColsClass: string;
-}) {
-  return (
-    <div>
-      <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-        {title}
-      </p>
-      <div className={`grid gap-3 ${gridColsClass}`}>
-        {symbols.map((sym) => {
-          const d = dataMap[sym];
-          if (!d || d.loading) return <Skeleton key={sym} className="h-24 w-full" />;
-          const text = d.aiReview?.[field];
-          return (
-            <div
-              key={sym}
-              className="rounded-lg border border-border/30 bg-card/40 p-3"
-            >
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mb-1">
-                {sym}
-              </p>
-              <p className="text-xs leading-relaxed text-foreground/90 whitespace-pre-line line-clamp-6">
-                {text || '—'}
-              </p>
-            </div>
-          );
-        })}
-      </div>
     </div>
   );
 }

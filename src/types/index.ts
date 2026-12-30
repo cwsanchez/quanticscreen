@@ -58,44 +58,45 @@ export interface MetricFetch {
   sentiment: string | null;
 }
 
+/** `null` always means "not reported" — it must never be treated as zero. */
 export interface StockMetrics {
   Ticker: string;
-  'Company Name': string;
-  Industry: string;
-  Sector: string;
+  'Company Name': string | null;
+  Industry: string | null;
+  Sector: string | null;
   /** Yahoo Finance quote type (EQUITY, ETF, MUTUALFUND, INDEX, ...). Optional
    *  for backward compatibility with cached/in-flight payloads. */
   quoteType?: string;
-  'P/E': number | 'N/A';
-  ROE: number | 'N/A';
-  'D/E': number | 'N/A';
-  'P/B': number | 'N/A';
-  PEG: number | 'N/A';
-  'Gross Margin': number | 'N/A';
-  'Net Profit Margin': number | 'N/A';
-  'FCF % EV TTM': number | 'N/A';
-  'EBITDA % EV TTM': number | 'N/A';
-  'Current Price': number | 'N/A';
-  '52W High': number | 'N/A';
-  '52W Low': number | 'N/A';
-  'Market Cap': number | 'N/A';
-  EV: number | 'N/A';
-  'Total Cash': number | 'N/A';
-  'Total Debt': number | 'N/A';
-  'FCF Actual': number | 'N/A';
-  'EBITDA Actual': number | 'N/A';
-  'P/FCF': number | 'N/A';
-  Beta: number | 'N/A';
-  'Dividend Yield': number | 'N/A';
-  'Average Volume': number | 'N/A';
-  RSI: number | 'N/A';
-  'Revenue Growth': number | 'N/A';
-  'Earnings Growth': number | 'N/A';
-  'Forward P/E': number | 'N/A';
-  'Analyst Rating': string | 'N/A';
-  'Analyst Mean': number | 'N/A';
-  'Target Price': number | 'N/A';
-  Sentiment: string | 'N/A';
+  'P/E': number | null;
+  ROE: number | null;
+  'D/E': number | null;
+  'P/B': number | null;
+  PEG: number | null;
+  'Gross Margin': number | null;
+  'Net Profit Margin': number | null;
+  'FCF % EV TTM': number | null;
+  'EBITDA % EV TTM': number | null;
+  'Current Price': number | null;
+  '52W High': number | null;
+  '52W Low': number | null;
+  'Market Cap': number | null;
+  EV: number | null;
+  'Total Cash': number | null;
+  'Total Debt': number | null;
+  'FCF Actual': number | null;
+  'EBITDA Actual': number | null;
+  'P/FCF': number | null;
+  Beta: number | null;
+  'Dividend Yield': number | null;
+  'Average Volume': number | null;
+  RSI: number | null;
+  'Revenue Growth': number | null;
+  'Earnings Growth': number | null;
+  'Forward P/E': number | null;
+  'Analyst Rating': string | null;
+  'Analyst Mean': number | null;
+  'Target Price': number | null;
+  Sentiment: string | null;
   fetch_timestamp?: string;
   fetch_id?: number;
 }
@@ -124,6 +125,12 @@ export interface FactorBoosts {
   growth: number;
 }
 
+/** How many of the metrics selected for scoring had a usable value. */
+export interface DataCoverage {
+  available: number;
+  total: number;
+}
+
 export interface ProcessedResult {
   base_score: number;
   final_score: number;
@@ -133,6 +140,7 @@ export interface ProcessedResult {
   factor_boosts: FactorBoosts;
   metrics: StockMetrics;
   cap_category: string;
+  data_coverage: DataCoverage;
 }
 
 export interface PriceHistoryPoint {
@@ -161,34 +169,12 @@ export interface Rankings {
   [key: string]: string;
 }
 
-export type MetricValue = number | 'N/A';
-
-export interface AiReview {
-  id?: number;
-  ticker: string;
-  generated_at: string;
-  bull_case: string;
-  bear_case: string;
-  institutional_sentiment: string;
-  retail_sentiment: string;
-  key_metrics: Record<string, unknown>;
-  verdict: string;
-  confidence: number;
-  model?: string | null;
-}
-
-export interface NewsHeadline {
-  title: string;
-  url: string;
-  source: string;
-  published_at: string | null;
-}
-
-export interface StockNews {
-  id?: number;
-  ticker: string;
-  generated_at: string;
-  summary: string;
-  headlines: NewsHeadline[];
-  model?: string | null;
+/** Response body of `GET /api/stocks/fetch`. */
+export interface StockFetchResponse {
+  processed: ProcessedResult;
+  history: PriceHistoryPoint[];
+  /** Yahoo Finance failed, so the last stored metrics were returned instead. */
+  stale: boolean;
+  /** A refresh was requested too soon; the cached metrics were returned. */
+  cooldown: boolean;
 }

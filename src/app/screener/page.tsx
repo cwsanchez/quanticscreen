@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo, useCallback } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   useReactTable,
@@ -17,8 +17,9 @@ import {
 import {
   ArrowUpDown,
   Download,
-  Search,
-  BarChart3 as BarChart3Icon,
+  AlertTriangle,
+  Clock,
+  RefreshCw,
   Filter,
   Loader2,
   ChevronLeft,
@@ -34,20 +35,73 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
-import { getFloat, formatLarge, NEGATIVE_FLAGS, FLAG_NAMES } from '@/lib/processor';
+import { getNullableNumber, NEGATIVE_FLAGS, FLAG_NAMES } from '@/lib/processor';
+import { DATASETS, matchesDataset, type Dataset } from '@/lib/screener';
+import {
+  EMPTY,
+  formatDateTime,
+  formatLarge,
+  formatMoney,
+  formatNumber,
+  formatPercent,
+  formatRelativeTime,
+} from '@/lib/format';
+import { toCsv } from '@/lib/utils';
 import type { ProcessedResult } from '@/types';
 
 const columnHelper = createColumnHelper<ProcessedResult>();
 
+/** A sortable numeric column. Missing values show as "—" and always sort last. */
+function numberColumn(
+  id: string,
+  label: string,
+  getValue: (row: ProcessedResult) => number | null,
+  format: (value: number | null) => string
+) {
+  return columnHelper.accessor((row) => getValue(row) ?? undefined, {
+    id,
+    header: ({ column }) => (
+      <Button variant="ghost" size="sm" onClick={() => column.toggleSorting()}>
+        {label} <ArrowUpDown className="ml-1 h-3 w-3" />
+      </Button>
+    ),
+    cell: (info) => <span className="tabular-nums">{format(info.getValue() ?? null)}</span>,
+    sortingFn: 'basic',
+    sortUndefined: 'last',
+  });
+}
+
+const metric = (key: string) => (row: ProcessedResult) => getNullableNumber(row.metrics, key);
+
+interface ScreenerResponse {
+  /** Identifies the request this answers, so we can tell when it's outdated. */
+  key: string;
+  results: ProcessedResult[];
+  sectors: string[];
+  error: string | null;
+}
+
+const NO_RESULTS: ProcessedResult[] = [];
+
+async function fetchScreener(key: string, preset: string): Promise<ScreenerResponse> {
+  try {
+    const res = await fetch(`/api/stocks/process?preset=${preset}`);
+    if (!res.ok) throw new Error(`The server responded with an error (${res.status}).`);
+    const { results, sectors } = await res.json();
+    return { key, results, sectors: sectors ?? [], error: null };
+  } catch (err) {
+    const error = err instanceof Error ? err.message : 'Unknown error';
+    return { key, results: [], sectors: [], error };
+  }
+}
+
 export default function ScreenerPage() {
   const router = useRouter();
-  const [results, setResults] = useState<ProcessedResult[]>([]);
-  const [sectors, setSectors] = useState<string[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [hasSearched, setHasSearched] = useState(false);
+  const [response, setResponse] = useState<ScreenerResponse | null>(null);
+  const [reloadCount, setReloadCount] = useState(0);
   const [preset, setPreset] = useState('Overall');
   const [search, setSearch] = useState('');
-  const [dataset, setDataset] = useState('All');
+  const [dataset, setDataset] = useState<Dataset>('All');
   const [selectedSector, setSelectedSector] = useState('');
   const [excludeNegative, setExcludeNegative] = useState(false);
   const [requireFlags, setRequireFlags] = useState<string[]>([]);
@@ -58,22 +112,28 @@ export default function ScreenerPage() {
   const [showFilters, setShowFilters] = useState(false);
   const [showColumns, setShowColumns] = useState(false);
 
-  const fetchResults = useCallback(async () => {
-    setLoading(true);
-    setHasSearched(true);
-    try {
-      const res = await fetch(`/api/stocks/process?preset=${preset}`);
-      if (res.ok) {
-        const data = await res.json();
-        setResults(data.results);
-        setSectors(data.sectors ?? []);
-      }
-    } catch {
-      // ignore
-    } finally {
-      setLoading(false);
-    }
-  }, [preset]);
+  // Load on mount, and again whenever the preset changes or a reload is requested.
+  const requestKey = `${preset}:${reloadCount}`;
+  useEffect(() => {
+    let cancelled = false;
+    fetchScreener(requestKey, preset).then((res) => {
+      if (!cancelled) setResponse(res);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [requestKey, preset]);
+
+  const reload = () => setReloadCount((n) => n + 1);
+  const loading = response?.key !== requestKey;
+  const error = loading ? null : response.error;
+  const results = response?.results ?? NO_RESULTS;
+  const sectors = response?.sectors ?? [];
+
+  // ISO timestamps from the database share one format, so they sort as text.
+  const fetchTimes = results.flatMap((r) => r.metrics.fetch_timestamp || []).sort();
+  const oldestFetch = fetchTimes[0];
+  const newestFetch = fetchTimes[fetchTimes.length - 1];
 
   const filteredResults = useMemo(() => {
     let r = [...results];
@@ -83,30 +143,11 @@ export default function ScreenerPage() {
       r = r.filter(
         (x) =>
           x.metrics.Ticker.toLowerCase().includes(q) ||
-          x.metrics['Company Name'].toLowerCase().includes(q)
+          (x.metrics['Company Name'] ?? '').toLowerCase().includes(q)
       );
     }
 
-    if (dataset === 'Large Cap') {
-      r = r.filter((x) => getFloat(x.metrics, 'Market Cap') > 10e9);
-    } else if (dataset === 'Mid Cap') {
-      r = r.filter((x) => {
-        const mc = getFloat(x.metrics, 'Market Cap');
-        return mc >= 2e9 && mc <= 10e9;
-      });
-    } else if (dataset === 'Small Cap') {
-      r = r.filter((x) => getFloat(x.metrics, 'Market Cap') < 2e9);
-    } else if (dataset === 'Value') {
-      r = r.filter(
-        (x) => x.flags.includes('Undervalued') || getFloat(x.metrics, 'P/B') < 2
-      );
-    } else if (dataset === 'Growth') {
-      r = r.filter(
-        (x) => x.flags.includes('GARP') || getFloat(x.metrics, 'PEG') < 1
-      );
-    } else if (dataset === 'Sector' && selectedSector) {
-      r = r.filter((x) => x.metrics.Sector === selectedSector);
-    }
+    r = r.filter((x) => matchesDataset(x, dataset, selectedSector));
 
     if (excludeNegative) {
       r = r.filter((x) => !x.flags.some((f) => NEGATIVE_FLAGS.has(f)));
@@ -131,7 +172,7 @@ export default function ScreenerPage() {
         cell: (info) => (
           <button
             className="font-semibold text-primary hover:underline"
-            onClick={() => router.push(`/ticker/${info.getValue()}`)}
+            onClick={() => router.push(`/ticker/${encodeURIComponent(info.getValue())}`)}
           >
             {info.getValue()}
           </button>
@@ -141,7 +182,7 @@ export default function ScreenerPage() {
         id: 'company',
         header: 'Company',
         cell: (info) => (
-          <span className="max-w-[200px] truncate text-sm">{info.getValue()}</span>
+          <span className="max-w-[200px] truncate text-sm">{info.getValue() ?? EMPTY}</span>
         ),
       }),
       columnHelper.accessor((row) => row.final_score, {
@@ -157,95 +198,40 @@ export default function ScreenerPage() {
           </span>
         ),
       }),
-      columnHelper.accessor((row) => getFloat(row.metrics, 'Current Price'), {
-        id: 'price',
-        header: 'Price',
-        cell: (info) => <span className="tabular-nums">${info.getValue().toFixed(2)}</span>,
-      }),
-      columnHelper.accessor((row) => row.metrics['Market Cap'], {
-        id: 'mcap',
-        header: ({ column }) => (
-          <Button variant="ghost" size="sm" onClick={() => column.toggleSorting()}>
-            MC <ArrowUpDown className="ml-1 h-3 w-3" />
-          </Button>
-        ),
+      numberColumn('price', 'Price', metric('Current Price'), (v) => formatMoney(v)),
+      numberColumn('mcap', 'MC', metric('Market Cap'), formatLarge),
+      numberColumn('pe', 'P/E', metric('P/E'), (v) => formatNumber(v, 1)),
+      numberColumn('roe', 'ROE%', metric('ROE'), (v) => formatPercent(v, 1)),
+      numberColumn('pb', 'P/B', metric('P/B'), (v) => formatNumber(v)),
+      numberColumn('peg', 'PEG', metric('PEG'), (v) => formatNumber(v)),
+      numberColumn('grossMargin', 'Gross%', metric('Gross Margin'), (v) => formatPercent(v, 1)),
+      numberColumn('de', 'D/E', metric('D/E'), (v) => formatNumber(v)),
+      numberColumn('fcfev', 'FCF/EV%', metric('FCF % EV TTM'), (v) => formatPercent(v, 1)),
+      columnHelper.accessor((row) => row.data_coverage.available, {
+        id: 'coverage',
+        header: 'Coverage',
         cell: (info) => (
-          <span className="tabular-nums">
-            {info.getValue() !== 'N/A' ? formatLarge(Number(info.getValue())) : '—'}
+          <span
+            className="tabular-nums text-muted-foreground"
+            title="Metrics available for scoring"
+          >
+            {info.getValue()}/{info.row.original.data_coverage.total}
           </span>
         ),
-        sortingFn: (a, b) => {
-          const av = a.original.metrics['Market Cap'];
-          const bv = b.original.metrics['Market Cap'];
-          return (av === 'N/A' ? 0 : Number(av)) - (bv === 'N/A' ? 0 : Number(bv));
-        },
+        enableSorting: false,
       }),
-      columnHelper.accessor((row) => row.metrics['P/E'], {
-        id: 'pe',
-        header: ({ column }) => (
-          <Button variant="ghost" size="sm" onClick={() => column.toggleSorting()}>
-            P/E <ArrowUpDown className="ml-1 h-3 w-3" />
-          </Button>
-        ),
+      columnHelper.accessor((row) => row.metrics.fetch_timestamp, {
+        id: 'updated',
+        header: 'Updated',
         cell: (info) => (
-          <span className="tabular-nums">{info.getValue() !== 'N/A' ? Number(info.getValue()).toFixed(1) : '—'}</span>
+          <span
+            className="whitespace-nowrap text-xs text-muted-foreground"
+            title={formatDateTime(info.getValue())}
+          >
+            {formatRelativeTime(info.getValue())}
+          </span>
         ),
-        sortingFn: (a, b) => {
-          const av = a.original.metrics['P/E'];
-          const bv = b.original.metrics['P/E'];
-          return (av === 'N/A' ? 999 : Number(av)) - (bv === 'N/A' ? 999 : Number(bv));
-        },
-      }),
-      columnHelper.accessor((row) => row.metrics.ROE, {
-        id: 'roe',
-        header: ({ column }) => (
-          <Button variant="ghost" size="sm" onClick={() => column.toggleSorting()}>
-            ROE% <ArrowUpDown className="ml-1 h-3 w-3" />
-          </Button>
-        ),
-        cell: (info) => (
-          <span className="tabular-nums">{info.getValue() !== 'N/A' ? `${Number(info.getValue()).toFixed(1)}%` : '—'}</span>
-        ),
-        sortingFn: (a, b) => {
-          const av = a.original.metrics.ROE;
-          const bv = b.original.metrics.ROE;
-          return (av === 'N/A' ? 0 : Number(av)) - (bv === 'N/A' ? 0 : Number(bv));
-        },
-      }),
-      columnHelper.accessor((row) => row.metrics['P/B'], {
-        id: 'pb',
-        header: 'P/B',
-        cell: (info) => (
-          <span className="tabular-nums">{info.getValue() !== 'N/A' ? Number(info.getValue()).toFixed(2) : '—'}</span>
-        ),
-      }),
-      columnHelper.accessor((row) => row.metrics.PEG, {
-        id: 'peg',
-        header: 'PEG',
-        cell: (info) => (
-          <span className="tabular-nums">{info.getValue() !== 'N/A' ? Number(info.getValue()).toFixed(2) : '—'}</span>
-        ),
-      }),
-      columnHelper.accessor((row) => row.metrics['Gross Margin'], {
-        id: 'grossMargin',
-        header: 'Gross%',
-        cell: (info) => (
-          <span className="tabular-nums">{info.getValue() !== 'N/A' ? `${Number(info.getValue()).toFixed(1)}%` : '—'}</span>
-        ),
-      }),
-      columnHelper.accessor((row) => row.metrics['D/E'], {
-        id: 'de',
-        header: 'D/E',
-        cell: (info) => (
-          <span className="tabular-nums">{info.getValue() !== 'N/A' ? Number(info.getValue()).toFixed(2) : '—'}</span>
-        ),
-      }),
-      columnHelper.accessor((row) => row.metrics['FCF % EV TTM'], {
-        id: 'fcfev',
-        header: 'FCF/EV%',
-        cell: (info) => (
-          <span className="tabular-nums">{info.getValue() !== 'N/A' ? `${Number(info.getValue()).toFixed(1)}%` : '—'}</span>
-        ),
+        enableSorting: false,
       }),
       columnHelper.accessor((row) => row.flags, {
         id: 'flags',
@@ -269,6 +255,7 @@ export default function ScreenerPage() {
     [router]
   );
 
+  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table opts out of React Compiler memoization
   const table = useReactTable({
     data: filteredResults,
     columns,
@@ -285,18 +272,15 @@ export default function ScreenerPage() {
 
   const exportCSV = () => {
     const headers = table.getVisibleFlatColumns().map((c) => c.id);
-    const rows = table.getFilteredRowModel().rows.map((row) => {
-      return headers.map((h) => {
-        const cell = row.getAllCells().find((c) => c.column.id === h);
-        const val = cell?.getValue();
-        if (Array.isArray(val)) return val.join('; ');
-        if (val === 'N/A') return '';
-        return String(val ?? '');
-      });
-    });
+    const rows = table.getPrePaginationRowModel().rows.map((row) =>
+      headers.map((id) => {
+        const value = row.getValue(id);
+        return Array.isArray(value) ? value.join('; ') : value;
+      })
+    );
 
-    const csv = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv' });
+    const csv = toCsv([headers, ...rows]);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -311,13 +295,19 @@ export default function ScreenerPage() {
         <div>
           <h1 className="text-2xl font-bold">Stock Screener</h1>
           <p className="text-sm text-muted-foreground">
-            {filteredResults.length} stocks • {preset} preset
+            {loading ? 'Loading…' : `${filteredResults.length} stocks`} • {preset} preset
           </p>
+          {!loading && newestFetch && (
+            <p className="mt-1 flex items-center gap-1 text-xs text-muted-foreground">
+              <Clock className="h-3 w-3" />
+              Data as of {formatDateTime(newestFetch)} • oldest {formatRelativeTime(oldestFetch)}
+            </p>
+          )}
         </div>
         <div className="flex items-center gap-2">
-          <Button size="sm" onClick={fetchResults} disabled={loading}>
-            {loading ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <Search className="mr-1 h-3 w-3" />}
-            Search
+          <Button size="sm" onClick={reload} disabled={loading}>
+            {loading ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <RefreshCw className="mr-1 h-3 w-3" />}
+            Reload
           </Button>
           <Button variant="outline" size="sm" onClick={() => setShowFilters(!showFilters)}>
             <Filter className="mr-1 h-3 w-3" />
@@ -327,7 +317,7 @@ export default function ScreenerPage() {
             <Columns3 className="mr-1 h-3 w-3" />
             Columns
           </Button>
-          <Button variant="outline" size="sm" onClick={exportCSV}>
+          <Button variant="outline" size="sm" onClick={exportCSV} disabled={loading || filteredResults.length === 0}>
             <Download className="mr-1 h-3 w-3" />
             CSV
           </Button>
@@ -350,10 +340,10 @@ export default function ScreenerPage() {
             </div>
             <div>
               <Label className="mb-1.5 block text-xs">Dataset</Label>
-              <Select value={dataset} onValueChange={setDataset}>
+              <Select value={dataset} onValueChange={(v) => setDataset(v as Dataset)}>
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  {['All', 'Large Cap', 'Mid Cap', 'Small Cap', 'Value', 'Growth', 'Sector'].map((d) => (
+                  {DATASETS.map((d) => (
                     <SelectItem key={d} value={d}>{d}</SelectItem>
                   ))}
                 </SelectContent>
@@ -455,18 +445,21 @@ export default function ScreenerPage() {
         )}
       </div>
 
-      {!hasSearched ? (
-        <div className="flex flex-col items-center justify-center py-20 text-center">
-          <BarChart3Icon className="h-12 w-12 text-muted-foreground/30 mb-4" />
-          <p className="text-lg font-medium text-muted-foreground mb-2">
-            Ready to screen stocks
-          </p>
-          <p className="text-sm text-muted-foreground/70 mb-6 max-w-md">
-            Select a preset and filters above, then click Search to load scored results from your database.
-          </p>
-          <Button onClick={fetchResults} size="lg">
-            <Search className="mr-2 h-4 w-4" />
-            Search Stocks
+      {error ? (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-500/30 bg-red-500/5 p-4"
+        >
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
+            <div>
+              <p className="text-sm font-medium">Could not load screener results</p>
+              <p className="text-xs text-muted-foreground">{error}</p>
+            </div>
+          </div>
+          <Button variant="outline" size="sm" onClick={reload}>
+            <RefreshCw className="mr-1 h-3 w-3" />
+            Retry
           </Button>
         </div>
       ) : loading ? (
@@ -508,6 +501,18 @@ export default function ScreenerPage() {
                     ))}
                   </tr>
                 ))}
+                {filteredResults.length === 0 && (
+                  <tr>
+                    <td
+                      colSpan={table.getVisibleLeafColumns().length}
+                      className="px-3 py-12 text-center text-muted-foreground"
+                    >
+                      {results.length === 0
+                        ? 'No stocks in the database yet. Search for a ticker to add one.'
+                        : 'No stocks match these filters.'}
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
@@ -515,7 +520,7 @@ export default function ScreenerPage() {
           <div className="flex items-center justify-between">
             <p className="text-xs text-muted-foreground">
               Page {table.getState().pagination.pageIndex + 1} of{' '}
-              {table.getPageCount()} ({filteredResults.length} results)
+              {Math.max(1, table.getPageCount())} ({filteredResults.length} results)
             </p>
             <div className="flex items-center gap-2">
               <Button

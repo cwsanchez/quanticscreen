@@ -1,57 +1,43 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { fetchPriceHistory, isValidTicker } from '@/lib/yahoo';
+import { getPriceHistory, savePriceHistory } from '@/lib/db';
 
 export const dynamic = 'force-dynamic';
 
-import { fetchPriceHistory } from '@/lib/yahoo';
-import { getPriceHistory, savePriceHistory } from '@/lib/db';
+const RANGES = new Set(['1D', '1W', '1M', '3M', '6M', '1Y', '5Y', 'MAX']);
 
-// Ranges we support. Short/intraday ranges are always fetched fresh; daily
-// ranges fall back to the cached history when available.
-const DAILY_OR_LONGER = new Set(['1M', '3M', '6M', '1Y', '5Y', 'Max']);
-const INTRADAY = new Set(['1D', '1W']);
+// The database caches one year of daily closes per ticker. These ranges are
+// subsets of it, so they can be served by trimming the cache to N days.
+const CACHED_RANGE_DAYS: Record<string, number> = { '1M': 31, '3M': 92, '6M': 183, '1Y': 366 };
 
 export async function GET(request: NextRequest) {
-  const ticker = request.nextUrl.searchParams.get('ticker');
-  const rangeRaw = request.nextUrl.searchParams.get('range') ?? '1Y';
-  const range = rangeRaw.toUpperCase();
+  const ticker = request.nextUrl.searchParams.get('ticker')?.trim().toUpperCase() ?? '';
+  const range = (request.nextUrl.searchParams.get('range') ?? '1Y').toUpperCase();
 
-  if (!ticker) {
-    return NextResponse.json({ error: 'Ticker required' }, { status: 400 });
+  if (!isValidTicker(ticker)) {
+    return NextResponse.json({ error: 'A valid ticker is required' }, { status: 400 });
+  }
+  if (!RANGES.has(range)) {
+    return NextResponse.json({ error: 'Invalid range' }, { status: 400 });
   }
 
-  const upper = ticker.toUpperCase();
-
   try {
-    if (INTRADAY.has(range)) {
-      const history = await fetchPriceHistory(upper, range);
-      return NextResponse.json({ history, range, fresh: true });
+    const days = CACHED_RANGE_DAYS[range];
+    if (days) {
+      const cached = await getPriceHistory(ticker);
+      if (cached && cached.length > 0) {
+        const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+        const history = cached.filter((point) => point.date >= cutoff);
+        return NextResponse.json({ history, range, fresh: false });
+      }
     }
 
-    if (DAILY_OR_LONGER.has(range)) {
-      // For 1M/3M/6M/1Y we can reuse the cached 1Y daily history (since it's a
-      // superset), but for 5Y/Max we always fetch live because the cache is
-      // only 1Y of data.
-      if (range !== '5Y' && range !== 'Max') {
-        const cached = await getPriceHistory(upper);
-        if (cached && cached.length > 0) {
-          return NextResponse.json({ history: cached, range, fresh: false });
-        }
-      }
-
-      const history = await fetchPriceHistory(upper, range);
-      if (history.length > 0 && (range === '1Y' || range === '1M' || range === '3M' || range === '6M')) {
-        // Store a 1Y-sized cache when we fetch any daily range so future 1M/3M/6M
-        // can be served from the cache too.
-        try {
-          await savePriceHistory(upper, history);
-        } catch {
-          /* ignore */
-        }
-      }
-      return NextResponse.json({ history, range, fresh: true });
+    const history = await fetchPriceHistory(ticker, range);
+    // Only a full year may be cached; a shorter range would truncate the 1Y chart.
+    if (range === '1Y' && history.length > 0) {
+      await savePriceHistory(ticker, history);
     }
-
-    return NextResponse.json({ error: 'Invalid range' }, { status: 400 });
+    return NextResponse.json({ history, range, fresh: true });
   } catch (err) {
     console.error('History endpoint error:', err);
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });

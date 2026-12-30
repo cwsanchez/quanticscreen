@@ -89,7 +89,7 @@ export function GlobalSearch({
       return;
     }
     setNavigating(true);
-    router.push(`/ticker/${symbol}`);
+    router.push(`/ticker/${encodeURIComponent(symbol)}`);
     // Navigation doesn't always unmount; reset after a tick
     setTimeout(() => setNavigating(false), 400);
   };

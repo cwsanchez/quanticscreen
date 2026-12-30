@@ -1,50 +1,24 @@
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
-import { Pin, X, ChevronDown, ChevronUp, Loader2, Star, Sparkles } from 'lucide-react';
-import type { PriceHistoryPoint, AiReview } from '@/types';
+import { Pin, X, ChevronDown, ChevronUp, Loader2, Star } from 'lucide-react';
+import { EMPTY, formatMoney } from '@/lib/format';
+import { useLocalStorageList } from '@/lib/useLocalStorageList';
+import type { PriceHistoryPoint, StockFetchResponse } from '@/types';
 
 const LOCAL_PINS_KEY = 'qs_local_watchlist';
-
-function getLocalPins(): string[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const raw = localStorage.getItem(LOCAL_PINS_KEY);
-    return raw ? JSON.parse(raw) : [];
-  } catch {
-    return [];
-  }
-}
-
-function setLocalPins(pins: string[]) {
-  if (typeof window === 'undefined') return;
-  localStorage.setItem(LOCAL_PINS_KEY, JSON.stringify(pins));
-  window.dispatchEvent(new Event('watchlist-update'));
-}
 
 interface WatchlistStockData {
   symbol: string;
   companyName: string;
-  price: number;
-  high52: number;
-  low52: number;
+  price: number | null;
+  high52: number | null;
+  low52: number | null;
   sentiment: string | null;
   history: PriceHistoryPoint[];
-  aiReview: AiReview | null;
-}
-
-function verdictStyle(verdict: string | null | undefined): string {
-  const v = (verdict ?? '').toLowerCase();
-  if (v.includes('strong buy'))
-    return 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400';
-  if (v.includes('buy')) return 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400';
-  if (v.includes('strong sell'))
-    return 'bg-red-500/15 border-red-500/40 text-red-400';
-  if (v.includes('sell')) return 'bg-red-500/10 border-red-500/30 text-red-400';
-  return 'bg-amber-500/10 border-amber-500/30 text-amber-400';
 }
 
 function sentimentStyle(s: string | null | undefined): string {
@@ -59,11 +33,11 @@ function PriceRangeBar({
   high,
   low,
 }: {
-  price: number;
-  high: number;
-  low: number;
+  price: number | null;
+  high: number | null;
+  low: number | null;
 }) {
-  if (!Number.isFinite(price) || !Number.isFinite(high) || !Number.isFinite(low) || high <= low) {
+  if (price === null || high === null || low === null || high <= low) {
     return null;
   }
   const pct = Math.max(2, Math.min(98, ((price - low) / (high - low)) * 100));
@@ -119,74 +93,54 @@ export function WatchlistSidebar({
   selectedSymbol?: string;
 }) {
   const router = useRouter();
-  const [localPins, setLocalPinsState] = useState<string[]>([]);
+  const [pins, setPins] = useLocalStorageList(LOCAL_PINS_KEY);
   const [stockData, setStockData] = useState<Record<string, WatchlistStockData>>({});
-  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState<Record<string, boolean>>({});
   const [collapsed, setCollapsed] = useState(false);
 
-  const symbols = localPins;
-
-  const fetchWatchlist = useCallback(() => {
-    setLocalPinsState(getLocalPins());
-    setLoading(false);
-  }, []);
+  const loading = pins === null;
+  const symbols = pins ?? [];
 
   useEffect(() => {
-    fetchWatchlist();
-    const handler = () => fetchWatchlist();
-    window.addEventListener('watchlist-update', handler);
-    return () => window.removeEventListener('watchlist-update', handler);
-  }, [fetchWatchlist]);
-
-  useEffect(() => {
+    let cancelled = false;
     const fetchAllData = async () => {
       for (const sym of symbols) {
+        if (cancelled) return;
         if (stockData[sym]) continue;
         try {
-          const res = await fetch(`/api/stocks/fetch?ticker=${sym}`);
-          if (res.ok) {
-            const data = await res.json();
-            const m = data.processed?.metrics;
-            if (m) {
-              const price = m['Current Price'] !== 'N/A' ? Number(m['Current Price']) : 0;
-              const high52 = m['52W High'] !== 'N/A' ? Number(m['52W High']) : 0;
-              const low52 = m['52W Low'] !== 'N/A' ? Number(m['52W Low']) : 0;
-              setStockData((prev) => ({
-                ...prev,
-                [sym]: {
-                  symbol: sym,
-                  companyName: m['Company Name'] ?? sym,
-                  price,
-                  high52,
-                  low52,
-                  sentiment: m.Sentiment && m.Sentiment !== 'N/A' ? String(m.Sentiment) : null,
-                  history: data.history ?? [],
-                  aiReview: (data.aiReview ?? null) as AiReview | null,
-                },
-              }));
-            }
-          }
-        } catch { /* ignore */ }
+          const res = await fetch(`/api/stocks/fetch?ticker=${encodeURIComponent(sym)}`);
+          if (!res.ok) throw new Error(`fetch ${res.status}`);
+          const { processed, history } = (await res.json()) as StockFetchResponse;
+          const m = processed.metrics;
+          setStockData((prev) => ({
+            ...prev,
+            [sym]: {
+              symbol: sym,
+              companyName: m['Company Name'] ?? sym,
+              price: m['Current Price'],
+              high52: m['52W High'],
+              low52: m['52W Low'],
+              sentiment: m.Sentiment,
+              history,
+            },
+          }));
+        } catch {
+          setFailed((prev) => ({ ...prev, [sym]: true }));
+        }
       }
     };
-    if (symbols.length > 0) fetchAllData();
+    fetchAllData();
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [symbols.join(',')]);
 
-  const handleRemove = (symbol: string) => {
-    const updated = localPins.filter((s) => s !== symbol);
-    setLocalPins(updated);
-    setLocalPinsState(updated);
-    setStockData((prev) => {
-      const next = { ...prev };
-      delete next[symbol];
-      return next;
-    });
-  };
+  const handleRemove = (symbol: string) => setPins(symbols.filter((s) => s !== symbol));
 
   const handleClick = (symbol: string) => {
     if (onSelectStock) onSelectStock(symbol);
-    else router.push(`/ticker/${symbol}`);
+    else router.push(`/ticker/${encodeURIComponent(symbol)}`);
   };
 
   if (symbols.length === 0 && !loading) {
@@ -242,28 +196,19 @@ export function WatchlistSidebar({
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-sm font-semibold">{sym}</span>
-                        {sd?.aiReview?.verdict && (
-                          <span
-                            className={`inline-flex items-center gap-0.5 rounded border px-1 py-0 text-[9px] font-semibold leading-tight ${verdictStyle(sd.aiReview.verdict)}`}
-                            title={`AI verdict · ${sd.aiReview.confidence}% confidence`}
-                          >
-                            <Sparkles className="h-2 w-2" />
-                            {sd.aiReview.verdict}
-                          </span>
-                        )}
-                      </div>
+                      <span className="text-sm font-semibold">{sym}</span>
                       <span className="block text-[10px] text-muted-foreground truncate">
-                        {sd?.companyName ?? '...'}
+                        {sd?.companyName ?? (failed[sym] ? 'Data unavailable' : '...')}
                       </span>
                     </div>
                     <div className="flex items-start gap-1">
                       <div className="text-right">
                         {sd ? (
                           <span className="text-sm font-medium tabular-nums">
-                            ${sd.price.toFixed(2)}
+                            {formatMoney(sd.price)}
                           </span>
+                        ) : failed[sym] ? (
+                          <span className="text-sm text-muted-foreground">{EMPTY}</span>
                         ) : (
                           <Loader2 className="h-3 w-3 animate-spin text-muted-foreground" />
                         )}
@@ -288,25 +233,13 @@ export function WatchlistSidebar({
                         <MiniSparkline data={sd.history} />
                       </div>
 
-                      {(sd.sentiment || sd.aiReview) && (
-                        <div className="flex flex-wrap items-center gap-1">
-                          {sd.sentiment && (
-                            <span
-                              className={`rounded border px-1.5 py-0 text-[9px] font-medium leading-tight ${sentimentStyle(sd.sentiment)}`}
-                              title="Analyst sentiment"
-                            >
-                              {sd.sentiment}
-                            </span>
-                          )}
-                          {sd.aiReview && sd.aiReview.confidence != null && (
-                            <span
-                              className="rounded border border-border/40 bg-muted/30 px-1.5 py-0 text-[9px] font-medium leading-tight text-muted-foreground"
-                              title="AI confidence"
-                            >
-                              AI {sd.aiReview.confidence}%
-                            </span>
-                          )}
-                        </div>
+                      {sd.sentiment && (
+                        <span
+                          className={`self-start rounded border px-1.5 py-0 text-[9px] font-medium leading-tight ${sentimentStyle(sd.sentiment)}`}
+                          title="Analyst sentiment"
+                        >
+                          {sd.sentiment}
+                        </span>
                       )}
                     </>
                   )}
@@ -327,31 +260,13 @@ export function PinButton({
   symbol: string;
   size?: 'sm' | 'icon';
 }) {
-  const [localToggle, setLocalToggle] = useState(0);
-  const [loading, setLoading] = useState(false);
-
-  useEffect(() => {
-    const handler = () => setLocalToggle((v) => v + 1);
-    window.addEventListener('watchlist-update', handler);
-    return () => window.removeEventListener('watchlist-update', handler);
-  }, []);
-
-  const isPinned = (() => {
-    void localToggle;
-    return getLocalPins().includes(symbol);
-  })();
+  const [pins, setPins] = useLocalStorageList(LOCAL_PINS_KEY);
+  const loading = pins === null;
+  const isPinned = pins?.includes(symbol) ?? false;
 
   const toggle = () => {
-    setLoading(true);
-    const pins = getLocalPins();
-    if (pins.includes(symbol)) {
-      setLocalPins(pins.filter((s) => s !== symbol));
-    } else {
-      pins.push(symbol);
-      setLocalPins(pins);
-    }
-    setLocalToggle((v) => v + 1);
-    setLoading(false);
+    if (!pins) return;
+    setPins(isPinned ? pins.filter((s) => s !== symbol) : [...pins, symbol]);
   };
 
   if (size === 'icon') {

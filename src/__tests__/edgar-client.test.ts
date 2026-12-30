@@ -54,9 +54,13 @@ describe('Ticker -> CIK mapping', () => {
 });
 
 describe('EdgarClient headers, throttling, caching, and deduplication', () => {
-  it('uses the required default User-Agent and allows optional SEC_USER_AGENT override', () => {
+  it('uses SEC_USER_AGENT, and falls back to a placeholder without github.com with a warning', () => {
     vi.stubEnv('SEC_USER_AGENT', '');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     expect(getSecUserAgent()).toBe(DEFAULT_SEC_USER_AGENT);
+    expect(DEFAULT_SEC_USER_AGENT).not.toContain('github.com');
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
 
     vi.stubEnv('SEC_USER_AGENT', 'CustomDev dev@example.com');
     expect(getSecUserAgent()).toBe('CustomDev dev@example.com');

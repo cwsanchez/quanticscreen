@@ -116,7 +116,8 @@ SUPABASE_SERVICE_ROLE_KEY=your-secret-key-here
 CRON_SECRET=your-cron-secret-here
 
 # Optional (local development / testing only):
-# Override the SEC EDGAR User-Agent header (defaults to "QuanticScreen engineer-bot@users.noreply.github.com")
+# SEC EDGAR User-Agent header, "AppName contact-email". If unset, a placeholder is used and a warning is logged.
+# SEC rejects User-Agent values containing github.com.
 # SEC_USER_AGENT=YourApp your-email@example.com
 
 # Load SEC EDGAR JSON fixtures (company_tickers.json + CIK##########.json) from a local directory instead of the network
@@ -171,7 +172,7 @@ No manual seeding is required. The database grows naturally over time.
 ### SEC EDGAR fundamentals & Data Health
 
 - **Source & endpoints** — Uses SEC's free public ticker map (`sec.gov/files/company_tickers.json`) and XBRL company facts (`data.sec.gov/api/xbrl/companyfacts/CIK##########.json`), requiring no API key.
-- **User-Agent & rate limit** — Every request sends `User-Agent: QuanticScreen engineer-bot@users.noreply.github.com` (overridable via `SEC_USER_AGENT` for local dev) and `Accept-Encoding: gzip, deflate`. Outbound SEC calls are serialized through an in-process throttle (≥150 ms between request starts, well under SEC's 10 req/s limit) with a 10 s timeout.
+- **User-Agent & rate limit** — Every request sends a `User-Agent` taken from the `SEC_USER_AGENT` env var (`AppName contact-email`). If it is unset, a placeholder without github.com is sent and a warning is logged. SEC rejects User-Agent values containing github.com and `Accept-Encoding: gzip, deflate`. Outbound SEC calls are serialized through an in-process throttle (≥150 ms between request starts, well under SEC's 10 req/s limit) with a 10 s timeout.
 - **In-memory caching** — The ticker→CIK map is cached for 24 hours, parsed company facts for 12 hours, and unknown tickers / error responses for 15 minutes. Concurrent requests for the same CIK are deduplicated. If EDGAR is unavailable, the app falls back to Yahoo Finance without breaking the page.
 - **5-Year Charts** — Stock detail pages display 5 fiscal years (plus TTM / Latest when newer than the last 10-K) for Revenue & Net Income, Diluted EPS, Operating & Free Cash Flow, and Equity / Total Debt / Cash, alongside the 5Y price history chart.
 - **Data Health** — Each stock detail page has a **Data Health** tab showing coverage across 28 metrics, data source, as-of date, missing/stale flags (Yahoo > 3 days; EDGAR period end > 15 months), and cross-source verification (±5% tolerance vs Yahoo Finance). The `/data-health` page aggregates health across all stored stocks from stored Yahoo metrics plus in-memory cached EDGAR data so loading it never hammers SEC.

@@ -3,8 +3,11 @@ import path from 'node:path';
 import type { EdgarFundamentals } from '@/types';
 import { padCik, parseCompanyFacts, type SecCompanyFacts } from './edgar-parser';
 
-export const DEFAULT_SEC_USER_AGENT =
-  'QuanticScreen engineer-bot@users.noreply.github.com';
+/**
+ * Used only when SEC_USER_AGENT is not set. SEC rejects User-Agents that contain
+ * github.com, so this placeholder has none, and a warning is logged instead.
+ */
+export const DEFAULT_SEC_USER_AGENT = 'QuanticScreen contact@example.com';
 
 const SEC_TICKERS_URL = 'https://www.sec.gov/files/company_tickers.json';
 const SEC_COMPANY_FACTS_URL = (cik: string) =>
@@ -28,9 +31,19 @@ export interface TickerCikRecord {
   title: string;
 }
 
+let warnedMissingUserAgent = false;
+
 export function getSecUserAgent(): string {
-  const override = process.env.SEC_USER_AGENT?.trim();
-  return override || DEFAULT_SEC_USER_AGENT;
+  const configured = process.env.SEC_USER_AGENT?.trim();
+  if (configured) return configured;
+  if (!warnedMissingUserAgent) {
+    warnedMissingUserAgent = true;
+    console.warn(
+      `SEC_USER_AGENT is not set; using placeholder "${DEFAULT_SEC_USER_AGENT}". ` +
+        'Set SEC_USER_AGENT to "AppName contact@example.com" with a real contact email so SEC accepts requests.'
+    );
+  }
+  return DEFAULT_SEC_USER_AGENT;
 }
 
 export function getSecFixtureDir(): string | null {

@@ -35,7 +35,7 @@ Use `npx tsc --noEmit` for type checking. CI runs type check, lint, tests, and b
 - Missing metrics are `null`, never `0` or `'N/A'`. Read them with `getNullableNumber` and display them with the helpers in `src/lib/format.ts`.
 - The app uses `yahoo-finance2` v3+ which requires instantiation: `const yf = new YahooFinance()`. The old static API is no longer supported.
 - Yahoo Finance may rate-limit or return errors — this is expected and non-blocking. Do not add other data sources.
-- The curated universe lives in `src/data/universe.json` (imported by `src/lib/tickers.ts`, 58 large-cap US stocks across all 11 GICS sectors).
+- The curated universe lives in `src/data/universe.json` (imported by `src/lib/tickers.ts`, the S&P 500, 503 listings across all 11 GICS sectors).
 - Server-side market data caching lives in `src/lib/market-cache.ts` (Next.js 16 `unstable_cache` with 24h `revalidate: 86400`, two-arg `revalidateTag(tag, { expire: 0 })`, bounded concurrency, and an in-process fallback for Vitest).
 - The cron handler (`/api/cron`) revalidates universe & stock cache tags and warms the curated universe within a 45s soft budget (`maxDuration = 60` for Vercel Hobby).
 - No authentication is used. All pages are fully public with no login or sign-up.

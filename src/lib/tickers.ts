@@ -23,8 +23,9 @@ export interface UniverseStock {
 }
 
 /**
- * Curated, liquid, sector-balanced built-in universe of large-cap US equities
- * spanning all 11 GICS sectors (at least 5 stocks per sector).
+ * Built-in universe: the S&P 500 constituents (about 500 listings) spanning all
+ * 11 GICS sectors. A full refresh takes about 20 seconds locally, inside the
+ * cron's 45-second soft budget (see README).
  */
 export const UNIVERSE_STOCKS: readonly UniverseStock[] =
   universeData.stocks as UniverseStock[];

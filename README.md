@@ -322,3 +322,5 @@ Flags and factor boosts apply only when every metric they rely on is available.
 ## License
 
 MIT
+
+> The universe cache key includes the universe contents (`UNIVERSE_CACHE_VERSION` in `src/lib/market-cache.ts`), because Vercel's Data Cache survives deployments. Changing `universe.json` therefore takes effect on the next request instead of waiting up to 24 hours.

@@ -10,6 +10,7 @@ import {
   Menu,
   X,
   Scale,
+  ShieldCheck,
 } from 'lucide-react';
 import { useState } from 'react';
 import { GlobalSearch } from '@/components/GlobalSearch';
@@ -19,6 +20,7 @@ const navItems = [
   { href: '/compare', label: 'Compare', icon: Scale, exact: false },
   { href: '/screener', label: 'Screener', icon: BarChart3, exact: false },
   { href: '/builder', label: 'Builder', icon: Sliders, exact: false },
+  { href: '/data-health', label: 'Data Health', icon: ShieldCheck, exact: false },
 ];
 
 export function Navbar() {

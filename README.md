@@ -19,7 +19,9 @@ QuanticScreen is a personal stock research dashboard that combines Yahoo Finance
 - **Dashboard** — Hero search, pinned watchlist sidebar, and direct jump-off CTAs to every other surface
 - **Stock Comparison** — Line up 2 – 4 stocks side by side with price, 52-week range, primary metrics (with revenue/earnings growth), analyst summary, factor scores, and preset rankings
 - **Personal Watchlist** — Sidebar showing your pinned stocks with latest prices, sparklines, and one-click access to full reports (saved in localStorage — works instantly, no account needed)
-- **Professional Stock Detail** — Sticky header with latest price, interactive chart with 8 range selectors (1D / 1W / 1M / 3M / 6M / 1Y / 5Y / Max), key-stats bar, two-column layout with factor scores, ratios, growth metrics, flags, and rankings
+- **Professional Stock Detail** — Sticky header with latest price, interactive chart with 8 range selectors (1D / 1W / 1M / 3M / 6M / 1Y / 5Y / Max), key-stats bar, two-column layout with factor scores, 5-year SEC EDGAR fundamental charts, ratios, growth metrics, flags, rankings, and a per-stock Data Health panel
+- **SEC EDGAR Fundamentals & 5-Year Charts** — Free XBRL company facts from SEC EDGAR (10-K/10-Q filings) for Revenue, Net Income, Diluted EPS, Cash Flow (OCF & FCF), Equity, Debt, Cash, and derived ratios, plotted across 5 fiscal years plus TTM with graceful Yahoo Finance fallbacks
+- **Data Health Monitoring** — Per-stock metric provenance (SEC EDGAR vs Yahoo Finance), as-of dates, staleness and cross-source verification flags, plus an overall `/data-health` overview across all stored stocks
 - **Honest Data** — Missing values show as "—" and are left out of scoring instead of counting as zero. Every page shows when its data was fetched, and stock pages warn when a live refresh failed
 - **Sector-Relative Factor Scores** — Value, Growth, Quality, Momentum and Health scored 0–100 against sector peers, with a composite, data coverage, and a "why this score" breakdown for every metric
 - **Preset Scoring** — Weighted scoring across 8 default metrics (16 available in the builder), re-normalized over the metrics each company actually reports
@@ -43,7 +45,7 @@ QuanticScreen is a personal stock research dashboard that combines Yahoo Finance
 | Data Table | @tanstack/react-table v8 |
 | Charts | Recharts |
 | Database | Supabase (PostgreSQL) |
-| Data Source | yahoo-finance2 v3+ (server-side) |
+| Data Sources | yahoo-finance2 v3+ & SEC EDGAR XBRL API (server-side) |
 | Icons | lucide-react |
 | Tests | Vitest |
 | Deployment | Vercel |
@@ -112,6 +114,14 @@ SUPABASE_SERVICE_ROLE_KEY=your-secret-key-here
 
 # Bearer token for /api/cron. The endpoint rejects every request until this is set.
 CRON_SECRET=your-cron-secret-here
+
+# Optional (local development / testing only):
+# SEC EDGAR User-Agent header, "AppName contact-email". If unset, a placeholder is used and a warning is logged.
+# SEC rejects User-Agent values containing github.com.
+# SEC_USER_AGENT=YourApp your-email@example.com
+
+# Load SEC EDGAR JSON fixtures (company_tickers.json + CIK##########.json) from a local directory instead of the network
+# SEC_FIXTURE_DIR=/path/to/edgar-fixtures
 ```
 
 > **Supabase UI label mapping:**
@@ -158,6 +168,14 @@ No manual seeding is required. The database grows naturally over time.
 - The Refresh button re-fetches immediately, limited to once every 15 minutes per ticker.
 - If Yahoo Finance fails, the last stored metrics are shown with a warning.
 - One year of daily prices is cached for 24 hours. Intraday, 5Y, and Max charts are always fetched live.
+
+### SEC EDGAR fundamentals & Data Health
+
+- **Source & endpoints** — Uses SEC's free public ticker map (`sec.gov/files/company_tickers.json`) and XBRL company facts (`data.sec.gov/api/xbrl/companyfacts/CIK##########.json`), requiring no API key.
+- **User-Agent & rate limit** — Every request sends a `User-Agent` taken from the `SEC_USER_AGENT` env var (`AppName contact-email`). If it is unset, a placeholder without github.com is sent and a warning is logged. SEC rejects User-Agent values containing github.com and `Accept-Encoding: gzip, deflate`. Outbound SEC calls are serialized through an in-process throttle (≥150 ms between request starts, well under SEC's 10 req/s limit) with a 10 s timeout.
+- **In-memory caching** — The ticker→CIK map is cached for 24 hours, parsed company facts for 12 hours, and unknown tickers / error responses for 15 minutes. Concurrent requests for the same CIK are deduplicated. If EDGAR is unavailable, the app falls back to Yahoo Finance without breaking the page.
+- **5-Year Charts** — Stock detail pages display 5 fiscal years (plus TTM / Latest when newer than the last 10-K) for Revenue & Net Income, Diluted EPS, Operating & Free Cash Flow, and Equity / Total Debt / Cash, alongside the 5Y price history chart.
+- **Data Health** — Each stock detail page has a **Data Health** tab showing coverage across 28 metrics, data source, as-of date, missing/stale flags (Yahoo > 3 days; EDGAR period end > 15 months), and cross-source verification (±5% tolerance vs Yahoo Finance). The `/data-health` page aggregates health across all stored stocks from stored Yahoo metrics plus in-memory cached EDGAR data so loading it never hammers SEC.
 
 ---
 
@@ -211,11 +229,14 @@ src/
 │   ├── compare/page.tsx       # Side-by-side comparison
 │   ├── ticker/[symbol]/       # Stock detail page
 │   ├── builder/page.tsx       # Custom logic builder
+│   ├── data-health/page.tsx   # Overall data-health dashboard
 │   └── api/
 │       ├── cron/              # Background population + refresh (Vercel Cron)
+│       ├── data-health/       # Overall data-health overview
 │       └── stocks/
 │           ├── search/        # Yahoo Finance search
 │           ├── fetch/         # Fetch & score single stock (auto-inserts, marks recently viewed)
+│           ├── fundamentals/  # SEC EDGAR + Yahoo merged 5-year fundamentals & TTM
 │           ├── history/       # Price history for the chart ranges
 │           └── process/       # Score all stocks (GET preset, POST custom)
 ├── components/
@@ -224,12 +245,18 @@ src/
 │   ├── WatchlistSidebar.tsx   # Pinned stocks sidebar + PinButton (localStorage)
 │   ├── StockDetail.tsx        # Stock detail component
 │   ├── FactorPanel.tsx        # Factor scores with "why this score" breakdown
+│   ├── FundamentalsCharts.tsx # 5-year SEC EDGAR Recharts fundamental charts
+│   ├── DataHealthPanel.tsx    # Per-stock Data Health panel
 │   ├── DataFreshness.tsx      # "Data as of" + cached-data warning badges
 │   └── ui/                    # shadcn/ui primitives
 ├── lib/
 │   ├── supabase.ts            # Supabase client (service role for DB ops)
 │   ├── db.ts                  # Supabase database operations
 │   ├── yahoo.ts               # Yahoo Finance data fetcher (v3+ API)
+│   ├── edgar-parser.ts        # SEC EDGAR XBRL companyfacts parser & TTM logic
+│   ├── edgar.ts               # Rate-limited, cached SEC EDGAR client
+│   ├── fundamentals.ts        # SEC EDGAR + Yahoo Finance source merge & verification
+│   ├── data-health.ts         # Per-stock and overall data-health calculations
 │   ├── factors.ts             # Sector-relative factor scores
 │   ├── processor.ts           # Preset and custom-builder scoring
 │   ├── rankings.ts            # Per-preset rankings

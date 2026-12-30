@@ -36,7 +36,16 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { getNullableNumber, NEGATIVE_FLAGS, FLAG_NAMES } from '@/lib/processor';
-import { DATASETS, matchesDataset, type Dataset } from '@/lib/screener';
+import { FACTOR_KEYS, FACTORS } from '@/lib/factors';
+import {
+  DATASETS,
+  getScore,
+  matchesDataset,
+  meetsMinScores,
+  type Dataset,
+  type MinScores,
+  type ScoreKey,
+} from '@/lib/screener';
 import {
   EMPTY,
   formatDateTime,
@@ -47,16 +56,22 @@ import {
   formatRelativeTime,
 } from '@/lib/format';
 import { toCsv } from '@/lib/utils';
-import type { ProcessedResult } from '@/types';
+import type { ScreenerResult } from '@/types';
 
-const columnHelper = createColumnHelper<ProcessedResult>();
+const columnHelper = createColumnHelper<ScreenerResult>();
+
+const SCORES: { key: ScoreKey; label: string }[] = [
+  { key: 'composite', label: 'Composite' },
+  ...FACTOR_KEYS.map((key) => ({ key, label: FACTORS[key].label })),
+];
 
 /** A sortable numeric column. Missing values show as "—" and always sort last. */
 function numberColumn(
   id: string,
   label: string,
-  getValue: (row: ProcessedResult) => number | null,
-  format: (value: number | null) => string
+  getValue: (row: ScreenerResult) => number | null,
+  format: (value: number | null) => string,
+  className = ''
 ) {
   return columnHelper.accessor((row) => getValue(row) ?? undefined, {
     id,
@@ -65,23 +80,25 @@ function numberColumn(
         {label} <ArrowUpDown className="ml-1 h-3 w-3" />
       </Button>
     ),
-    cell: (info) => <span className="tabular-nums">{format(info.getValue() ?? null)}</span>,
+    cell: (info) => (
+      <span className={`tabular-nums ${className}`}>{format(info.getValue() ?? null)}</span>
+    ),
     sortingFn: 'basic',
     sortUndefined: 'last',
   });
 }
 
-const metric = (key: string) => (row: ProcessedResult) => getNullableNumber(row.metrics, key);
+const metric = (key: string) => (row: ScreenerResult) => getNullableNumber(row.metrics, key);
 
 interface ScreenerResponse {
   /** Identifies the request this answers, so we can tell when it's outdated. */
   key: string;
-  results: ProcessedResult[];
+  results: ScreenerResult[];
   sectors: string[];
   error: string | null;
 }
 
-const NO_RESULTS: ProcessedResult[] = [];
+const NO_RESULTS: ScreenerResult[] = [];
 
 async function fetchScreener(key: string, preset: string): Promise<ScreenerResponse> {
   try {
@@ -105,8 +122,9 @@ export default function ScreenerPage() {
   const [selectedSector, setSelectedSector] = useState('');
   const [excludeNegative, setExcludeNegative] = useState(false);
   const [requireFlags, setRequireFlags] = useState<string[]>([]);
+  const [minScores, setMinScores] = useState<MinScores>({});
   const [flagMatch, setFlagMatch] = useState<'Any' | 'All'>('Any');
-  const [sorting, setSorting] = useState<SortingState>([{ id: 'score', desc: true }]);
+  const [sorting, setSorting] = useState<SortingState>([{ id: 'composite', desc: true }]);
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([]);
   const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({});
   const [showFilters, setShowFilters] = useState(false);
@@ -149,6 +167,8 @@ export default function ScreenerPage() {
 
     r = r.filter((x) => matchesDataset(x, dataset, selectedSector));
 
+    r = r.filter((x) => meetsMinScores(x.factors, minScores));
+
     if (excludeNegative) {
       r = r.filter((x) => !x.flags.some((f) => NEGATIVE_FLAGS.has(f)));
     }
@@ -162,7 +182,7 @@ export default function ScreenerPage() {
     }
 
     return r;
-  }, [results, search, dataset, selectedSector, excludeNegative, requireFlags, flagMatch]);
+  }, [results, search, dataset, selectedSector, minScores, excludeNegative, requireFlags, flagMatch]);
 
   const columns = useMemo(
     () => [
@@ -185,15 +205,40 @@ export default function ScreenerPage() {
           <span className="max-w-[200px] truncate text-sm">{info.getValue() ?? EMPTY}</span>
         ),
       }),
-      columnHelper.accessor((row) => row.final_score, {
-        id: 'score',
+      ...SCORES.map(({ key, label }) =>
+        numberColumn(
+          key,
+          label,
+          (row) => getScore(row.factors, key),
+          (v) => formatNumber(v, 1),
+          key === 'composite' ? 'font-bold text-primary' : ''
+        )
+      ),
+      columnHelper.accessor((row) => row.factors.coverage.available, {
+        id: 'factorCoverage',
         header: ({ column }) => (
           <Button variant="ghost" size="sm" onClick={() => column.toggleSorting()}>
-            Score <ArrowUpDown className="ml-1 h-3 w-3" />
+            Factors <ArrowUpDown className="ml-1 h-3 w-3" />
           </Button>
         ),
         cell: (info) => (
-          <span className="font-bold tabular-nums text-primary">
+          <span className="tabular-nums text-muted-foreground" title="Factors with enough data to score">
+            {info.getValue()}/{info.row.original.factors.coverage.total}
+          </span>
+        ),
+      }),
+      columnHelper.accessor((row) => row.final_score, {
+        id: 'presetScore',
+        header: ({ column }) => (
+          <Button variant="ghost" size="sm" onClick={() => column.toggleSorting()}>
+            Preset Score <ArrowUpDown className="ml-1 h-3 w-3" />
+          </Button>
+        ),
+        cell: (info) => (
+          <span
+            className="tabular-nums"
+            title="Threshold-based score for the selected preset. Not sector-relative."
+          >
             {info.getValue().toFixed(1)}
           </span>
         ),
@@ -208,12 +253,12 @@ export default function ScreenerPage() {
       numberColumn('de', 'D/E', metric('D/E'), (v) => formatNumber(v)),
       numberColumn('fcfev', 'FCF/EV%', metric('FCF % EV TTM'), (v) => formatPercent(v, 1)),
       columnHelper.accessor((row) => row.data_coverage.available, {
-        id: 'coverage',
-        header: 'Coverage',
+        id: 'presetCoverage',
+        header: 'Preset Metrics',
         cell: (info) => (
           <span
             className="tabular-nums text-muted-foreground"
-            title="Metrics available for scoring"
+            title="Metrics available for the preset score"
           >
             {info.getValue()}/{info.row.original.data_coverage.total}
           </span>
@@ -296,6 +341,10 @@ export default function ScreenerPage() {
           <h1 className="text-2xl font-bold">Stock Screener</h1>
           <p className="text-sm text-muted-foreground">
             {loading ? 'Loading…' : `${filteredResults.length} stocks`} • {preset} preset
+          </p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Composite and factor scores are 0–100 percentiles within each stock&apos;s sector, or
+            among all stocks where the sector is too small.
           </p>
           {!loading && newestFetch && (
             <p className="mt-1 flex items-center gap-1 text-xs text-muted-foreground">
@@ -400,6 +449,31 @@ export default function ScreenerPage() {
                   </button>
                 </div>
               )}
+            </div>
+            <div className="sm:col-span-2">
+              <Label className="mb-1.5 block text-xs">Minimum Scores (0–100)</Label>
+              <div className="grid grid-cols-3 gap-2">
+                {SCORES.map(({ key, label }) => (
+                  <label key={key} className="text-[10px] text-muted-foreground">
+                    {label}
+                    <Input
+                      type="number"
+                      min={0}
+                      max={100}
+                      placeholder="Any"
+                      className="mt-0.5 h-8 text-xs text-foreground"
+                      value={minScores[key] ?? ''}
+                      onChange={(e) => {
+                        const { value } = e.target;
+                        setMinScores((prev) => ({
+                          ...prev,
+                          [key]: value === '' ? undefined : Number(value),
+                        }));
+                      }}
+                    />
+                  </label>
+                ))}
+              </div>
             </div>
             <div className="flex items-center gap-2">
               <Checkbox

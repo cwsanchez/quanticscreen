@@ -2,9 +2,11 @@ import { NextRequest } from 'next/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GET as fetchRoute } from '@/app/api/stocks/fetch/route';
 import { GET as historyRoute } from '@/app/api/stocks/history/route';
+import { GET as processRoute } from '@/app/api/stocks/process/route';
 import { GET as searchRoute } from '@/app/api/stocks/search/route';
 import * as db from '@/lib/db';
 import { fetchPriceHistory, fetchStockMetrics, searchTickers } from '@/lib/yahoo';
+import type { ScreenerResult, StockFetchResponse } from '@/types';
 import { makeMetrics } from './fixtures';
 
 vi.mock('@/lib/db');
@@ -23,6 +25,7 @@ const cachedAt = (minutes: number) =>
 
 beforeEach(() => {
   vi.mocked(db.getLatestMetrics).mockResolvedValue(null);
+  vi.mocked(db.getAllLatestMetrics).mockResolvedValue([]);
   vi.mocked(db.getPriceHistory).mockResolvedValue(null);
   vi.mocked(fetchPriceHistory).mockResolvedValue([{ date: daysAgo(1), close: 1 }]);
   vi.mocked(fetchStockMetrics).mockResolvedValue(
@@ -92,6 +95,67 @@ describe('GET /api/stocks/fetch', () => {
   it('returns 404 when Yahoo fails and nothing is stored', async () => {
     vi.mocked(fetchStockMetrics).mockResolvedValue(null);
     expect((await get('ticker=AAPL')).status).toBe(404);
+  });
+
+  describe('factor scores', () => {
+    const roe = (body: StockFetchResponse) => body.factors?.breakdown.quality.metrics[0];
+
+    beforeEach(() => {
+      vi.mocked(fetchStockMetrics).mockResolvedValue(makeMetrics({ Ticker: 'AAPL', ROE: 30 }));
+      vi.mocked(db.getAllLatestMetrics).mockResolvedValue([
+        makeMetrics({ Ticker: 'AAPL', ROE: 1 }),
+        makeMetrics({ Ticker: 'MSFT', ROE: 20 }),
+      ]);
+    });
+
+    it('ranks the current metrics against the other stored stocks', async () => {
+      const { body } = await get('ticker=AAPL');
+      expect(roe(body)).toMatchObject({ value: 30, percentile: 75, median: 25, peer_count: 2 });
+      expect(body.factors.summary.composite).toBe(75);
+    });
+
+    it('includes a stock that is not stored yet in its own peer group', async () => {
+      vi.mocked(db.getAllLatestMetrics).mockResolvedValue([]);
+      expect(roe((await get('ticker=AAPL')).body)).toMatchObject({ percentile: 50, peer_count: 1 });
+    });
+
+    it('is null for ETFs and when opted out, without loading the other stocks', async () => {
+      expect((await get('ticker=AAPL&factors=false')).body.factors).toBeNull();
+      vi.mocked(fetchStockMetrics).mockResolvedValue(
+        makeMetrics({ Ticker: 'SPY', quoteType: 'ETF', Beta: 1 })
+      );
+      expect((await get('ticker=SPY')).body.factors).toBeNull();
+      expect(db.getAllLatestMetrics).not.toHaveBeenCalled();
+    });
+
+    it('still returns the stock when the other stocks cannot be loaded', async () => {
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+      vi.mocked(db.getAllLatestMetrics).mockRejectedValue(new Error('down'));
+      const { status, body } = await get('ticker=AAPL');
+      expect(status).toBe(200);
+      expect(body.factors).toBeNull();
+      expect(logged).toHaveBeenCalledOnce();
+      logged.mockRestore();
+    });
+  });
+});
+
+describe('GET /api/stocks/process', () => {
+  it('adds factor scores, composite and coverage to each result', async () => {
+    vi.mocked(db.getAllLatestMetrics).mockResolvedValue([
+      makeMetrics({ Ticker: 'AAPL', ROE: 30 }),
+      makeMetrics({ Ticker: 'MSFT', ROE: 20 }),
+      makeMetrics({ Ticker: 'NONE' }),
+    ]);
+    vi.mocked(db.getUniqueSectors).mockResolvedValue([]);
+    const res = await processRoute(request('/api/stocks/process'));
+    const { results } = (await res.json()) as { results: ScreenerResult[] };
+    const factors = Object.fromEntries(results.map((r) => [r.metrics.Ticker, r.factors]));
+
+    expect(factors.AAPL.scores).toMatchObject({ quality: 75, value: null });
+    expect(factors.AAPL).toMatchObject({ composite: 75, coverage: { available: 1, total: 5 } });
+    expect(factors.MSFT.composite).toBe(25);
+    expect(factors.NONE).toMatchObject({ composite: null, coverage: { available: 0, total: 5 } });
   });
 });
 

@@ -21,10 +21,11 @@ QuanticScreen is a personal stock research dashboard that combines Yahoo Finance
 - **Personal Watchlist** — Sidebar showing your pinned stocks with latest prices, sparklines, and one-click access to full reports (saved in localStorage — works instantly, no account needed)
 - **Professional Stock Detail** — Sticky header with latest price, interactive chart with 8 range selectors (1D / 1W / 1M / 3M / 6M / 1Y / 5Y / Max), key-stats bar, two-column layout with factor scores, ratios, growth metrics, flags, and rankings
 - **Honest Data** — Missing values show as "—" and are left out of scoring instead of counting as zero. Every page shows when its data was fetched, and stock pages warn when a live refresh failed
-- **Multi-Factor Scoring** — Weighted scoring across 8 default metrics (16 available in the builder), re-normalized over the metrics each company actually reports
+- **Sector-Relative Factor Scores** — Value, Growth, Quality, Momentum and Health scored 0–100 against sector peers, with a composite, data coverage, and a "why this score" breakdown for every metric
+- **Preset Scoring** — Weighted scoring across 8 default metrics (16 available in the builder), re-normalized over the metrics each company actually reports
 - **8 Analytical Flags** — Undervalued, Strong Balance Sheet, Quality Moat, GARP, High-Risk Growth, Value Trap, Momentum Building, Debt Burden
 - **5 Built-in Presets** — Overall, Value, Growth, Momentum, Quality — each with tuned flag boost weights
-- **Advanced Screener** — TanStack Table v8 with sorting, filtering, column visibility, data coverage, pagination, and CSV export
+- **Advanced Screener** — TanStack Table v8 with sorting, minimum-score filters, column visibility, data coverage, pagination, and CSV export
 - **Custom Logic Builder** — Build your own scoring strategy: select metrics, adjust weights, configure flag boosts, preview results
 - **Auto-Insert Tickers** — Searching a ticker that doesn't exist in the database automatically fetches and inserts it
 - **Smart Background Population** — Cron job automatically populates ~500 prioritized tickers (S&P 500 + top market-cap + frequently searched) and refreshes recently viewed and stale stocks, so the database grows naturally
@@ -222,15 +223,17 @@ src/
 │   ├── GlobalSearch.tsx       # Type-ahead ticker search
 │   ├── WatchlistSidebar.tsx   # Pinned stocks sidebar + PinButton (localStorage)
 │   ├── StockDetail.tsx        # Stock detail component
+│   ├── FactorPanel.tsx        # Factor scores with "why this score" breakdown
 │   ├── DataFreshness.tsx      # "Data as of" + cached-data warning badges
 │   └── ui/                    # shadcn/ui primitives
 ├── lib/
 │   ├── supabase.ts            # Supabase client (service role for DB ops)
 │   ├── db.ts                  # Supabase database operations
 │   ├── yahoo.ts               # Yahoo Finance data fetcher (v3+ API)
-│   ├── processor.ts           # Scoring engine
+│   ├── factors.ts             # Sector-relative factor scores
+│   ├── processor.ts           # Preset and custom-builder scoring
 │   ├── rankings.ts            # Per-preset rankings
-│   ├── screener.ts            # Screener dataset filters
+│   ├── screener.ts            # Screener dataset and minimum-score filters
 │   ├── market.ts              # Last US market close
 │   ├── format.ts              # Number/date formatting ("—" for missing values)
 │   ├── useLocalStorageList.ts # Shared localStorage list hook
@@ -242,7 +245,32 @@ src/
 
 ---
 
-## Scoring Algorithm
+## Factor Scores
+
+Each stock gets five factor scores from 0 to 100, computed on request in `src/lib/factors.ts`. Higher is always better.
+
+| Factor | Metrics |
+|--------|---------|
+| Value | Earnings yield (1 ÷ P/E), free cash flow / EV, EBITDA / EV, price / book (lower is better) |
+| Growth | Revenue growth, earnings growth |
+| Quality | Return on equity, gross margin, net profit margin |
+| Momentum | Price as % of 52-week high, position in the 52-week range |
+| Health | Debt / equity (lower is better), cash ÷ (cash + debt), beta (lower is better) |
+
+- **Percentile** — Each metric is ranked against the stocks in the same sector that report it: the share of peers the stock beats, counting ties (and itself) as half. Tied stocks get the same percentile.
+- **Small sectors** — If fewer than 10 stocks in the sector report a metric, it is ranked against all stocks instead, and the breakdown says so. A stock with no one to compare against gets a neutral 50.
+- **Factor score** — The average of the available metric percentiles.
+- **Composite** — The average of the available factor scores, equally weighted.
+- **Missing data** — Missing or meaningless values (such as a negative P/E, P/B or D/E, or the zero gross margin Yahoo reports for banks) are left out, never counted as 0. With no data at all, the score is "—". Coverage shows how many factors and metrics were available.
+
+ETFs and funds are not scored. The stock page lists every metric with the stock's value, peer median, percentile and peer group.
+
+---
+
+## Preset Score Algorithm
+
+The presets, rankings and custom builder use a separate score with the same thresholds for every sector. It can exceed 100.
+
 
 1. **Normalize** each available metric to 0–100 using metric-specific functions. Missing values, and multiples that are zero or negative (P/E, forward P/E, P/B, PEG), are left out
 2. **Weight** and average the normalized scores over the available metrics' weights → `base_score`, with `data_coverage` recording how many metrics were used

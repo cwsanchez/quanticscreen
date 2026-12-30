@@ -2,22 +2,52 @@ import { NextRequest, NextResponse } from 'next/server';
 import { fetchStockMetrics, fetchPriceHistory, isValidTicker } from '@/lib/yahoo';
 import {
   saveMetrics,
+  getAllLatestMetrics,
   getLatestMetrics,
   savePriceHistory,
   getPriceHistory,
   touchStockView,
 } from '@/lib/db';
 import { processStock, PRESETS, DEFAULT_WEIGHTS, DEFAULT_METRICS } from '@/lib/processor';
-import type { StockFetchResponse } from '@/types';
+import { buildPeers, isEquity, scoreFactors } from '@/lib/factors';
+import type {
+  FactorReport,
+  PriceHistoryPoint,
+  StockFetchResponse,
+  StockMetrics,
+} from '@/types';
 
 export const dynamic = 'force-dynamic';
 
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const REFRESH_COOLDOWN_MS = 15 * 60 * 1000;
 
+async function loadHistory(ticker: string): Promise<PriceHistoryPoint[]> {
+  const cached = await getPriceHistory(ticker);
+  if (cached) return cached;
+  const history = await fetchPriceHistory(ticker);
+  if (history.length > 0) await savePriceHistory(ticker, history);
+  return history;
+}
+
+/** Scores a stock against every stored stock. The page still works if this fails. */
+async function loadFactors(metrics: StockMetrics): Promise<FactorReport | null> {
+  if (!isEquity(metrics)) return null;
+  try {
+    const universe = await getAllLatestMetrics();
+    const others = universe.filter((m) => m.Ticker !== metrics.Ticker);
+    return scoreFactors(metrics, buildPeers([...others, metrics]));
+  } catch (err) {
+    console.error('Factor scoring error:', err);
+    return null;
+  }
+}
+
 export async function GET(request: NextRequest) {
   const ticker = request.nextUrl.searchParams.get('ticker')?.trim().toUpperCase() ?? '';
   const preset = request.nextUrl.searchParams.get('preset') ?? 'Overall';
+  // The watchlist sidebar opts out so it doesn't load every stock once per pin.
+  const includeFactors = request.nextUrl.searchParams.get('factors') !== 'false';
   const forceRefresh = request.nextUrl.searchParams.get('refresh') === 'true';
 
   if (!isValidTicker(ticker)) {
@@ -39,11 +69,10 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: `No data found for ${ticker}` }, { status: 404 });
     }
 
-    let history = await getPriceHistory(ticker);
-    if (!history) {
-      history = await fetchPriceHistory(ticker);
-      if (history.length > 0) await savePriceHistory(ticker, history);
-    }
+    const [history, factors] = await Promise.all([
+      loadHistory(ticker),
+      includeFactors ? loadFactors(metrics) : null,
+    ]);
 
     // Mark this ticker as recently viewed so the background cron prioritizes
     // keeping its metrics fresh. Don't fail the request if this fails.
@@ -60,6 +89,7 @@ export async function GET(request: NextRequest) {
         DEFAULT_METRICS,
         PRESETS[preset] ?? PRESETS.Overall
       ),
+      factors,
       history,
       stale: !useCache && !fetched,
       cooldown: useCache && forceRefresh,

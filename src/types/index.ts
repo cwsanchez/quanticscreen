@@ -143,6 +143,51 @@ export interface ProcessedResult {
   data_coverage: DataCoverage;
 }
 
+export type FactorKey = 'value' | 'growth' | 'quality' | 'momentum' | 'health';
+
+/** Sector-relative 0–100 scores. `null` means there was no data to score. */
+export interface FactorSummary {
+  scores: Record<FactorKey, number | null>;
+  /** Weighted average of the available factor scores. */
+  composite: number | null;
+  /** How many of the factors could be scored. */
+  coverage: DataCoverage;
+}
+
+/** One metric's contribution to a factor score. */
+export interface FactorMetric {
+  label: string;
+  unit: 'percent' | 'ratio';
+  lower_is_better: boolean;
+  /** The stock's value, or `null` if missing or not meaningful (e.g. negative P/E). */
+  value: number | null;
+  /** Median of the peer group. */
+  median: number | null;
+  /** 0–100, where higher is always better. `null` if the value is missing. */
+  percentile: number | null;
+  /** The stock's sector, or "All stocks" when too few sector peers report the metric. */
+  peer_group: string;
+  /** Stocks in the peer group that report the metric, including this one. */
+  peer_count: number;
+  universe_wide: boolean;
+}
+
+export interface FactorBreakdown {
+  /** How many of the factor's metrics were available. */
+  coverage: DataCoverage;
+  metrics: FactorMetric[];
+}
+
+export interface FactorReport {
+  summary: FactorSummary;
+  breakdown: Record<FactorKey, FactorBreakdown>;
+}
+
+/** A row of `GET /api/stocks/process`. */
+export interface ScreenerResult extends ProcessedResult {
+  factors: FactorSummary;
+}
+
 export interface PriceHistoryPoint {
   date: string;
   close: number;
@@ -172,6 +217,8 @@ export interface Rankings {
 /** Response body of `GET /api/stocks/fetch`. */
 export interface StockFetchResponse {
   processed: ProcessedResult;
+  /** `null` for ETFs and funds, when not requested, or if peers couldn't be loaded. */
+  factors: FactorReport | null;
   history: PriceHistoryPoint[];
   /** Yahoo Finance failed, so the last stored metrics were returned instead. */
   stale: boolean;

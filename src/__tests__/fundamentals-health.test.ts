@@ -1,359 +1,209 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { NextRequest } from 'next/server';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { parseCompanyFacts, type SecCompanyFacts } from '@/lib/edgar-parser';
-import { mergeFundamentals, verifyAgainstYahoo } from '@/lib/fundamentals';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildFundamentals } from '@/lib/fundamentals';
 import {
   buildOverallDataHealth,
   buildStockDataHealth,
-  isEdgarAsOfStale,
   isYahooStale,
 } from '@/lib/data-health';
+import { mapFundamentalsRow } from '@/lib/yahoo-fundamentals';
 import { GET as fundamentalsRoute } from '@/app/api/stocks/fundamentals/route';
 import { GET as dataHealthRoute } from '@/app/api/data-health/route';
 import { clearMarketCache } from '@/lib/market-cache';
-import * as edgar from '@/lib/edgar';
+import * as yahooFundamentals from '@/lib/yahoo-fundamentals';
 import * as yahoo from '@/lib/yahoo';
+import type { YahooFundamentals, YahooFundamentalsPoint } from '@/types';
 import { makeMetrics } from './fixtures';
 
 vi.mock('@/lib/yahoo', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/yahoo')>()),
   fetchStockMetrics: vi.fn(),
 }));
-vi.mock('@/lib/edgar', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/edgar')>()),
-  fetchEdgarFundamentals: vi.fn(),
-  getCachedEdgarFundamentals: vi.fn(),
-  getEdgarServiceHealth: vi.fn(),
+vi.mock('@/lib/yahoo-fundamentals', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/yahoo-fundamentals')>()),
+  fetchYahooFundamentals: vi.fn(),
 }));
 
-const FIXTURE_DIR = path.join(__dirname, 'fixtures', 'edgar');
-const AAPL_EDGAR = parseCompanyFacts(
-  JSON.parse(
-    fs.readFileSync(path.join(FIXTURE_DIR, 'CIK0000320193.json'), 'utf8')
-  ) as SecCompanyFacts,
-  { fetchedAt: '2026-12-30T00:00:00.000Z' }
-);
+function point(periodEnd: string, over: Partial<YahooFundamentalsPoint> = {}): YahooFundamentalsPoint {
+  return {
+    periodEnd,
+    revenue: null,
+    netIncome: null,
+    sharesOutstanding: null,
+    stockholdersEquity: null,
+    totalDebt: null,
+    cash: null,
+    operatingCashFlow: null,
+    capex: null,
+    freeCashFlow: null,
+    ...over,
+  };
+}
+
+const HISTORY: YahooFundamentals = {
+  fetchedAt: '2026-12-30T12:00:00.000Z',
+  annual: [
+    point('2024-09-28', { revenue: 391_000, netIncome: 93_700, stockholdersEquity: 57_000, totalDebt: 106_600, freeCashFlow: 108_800 }),
+    point('2025-09-27', { revenue: 416_000, netIncome: 112_000, stockholdersEquity: 73_700, totalDebt: 98_600, freeCashFlow: 98_700 }),
+  ],
+  ttm: point('2026-06-27', { revenue: 450_000, netIncome: 120_000, operatingCashFlow: 130_000 }),
+  trailingEps: 7.5,
+  sharesOutstanding: 15_000,
+};
+
+const SNAPSHOT = makeMetrics({
+  Ticker: 'AAPL',
+  'Company Name': 'Apple Inc.',
+  'Total Debt': 90_000,
+  'Total Cash': 60_000,
+  'FCF Actual': 100_000,
+  'Net Profit Margin': 26.5,
+  ROE: 150,
+  'D/E': 1.2,
+  'Revenue Growth': 8,
+  fetch_timestamp: '2026-12-30T12:00:00.000Z',
+});
 
 beforeEach(() => {
   clearMarketCache();
-  vi.mocked(yahoo.fetchStockMetrics).mockResolvedValue(null);
-  vi.mocked(edgar.fetchEdgarFundamentals).mockResolvedValue(null);
-  vi.mocked(edgar.getCachedEdgarFundamentals).mockReturnValue(undefined);
-  vi.mocked(edgar.getEdgarServiceHealth).mockReturnValue({
-    status: 'idle',
-    userAgentConfigured: false,
-    lastSuccessAt: null,
-    lastErrorAt: null,
-    lastErrorReason: null,
-    consecutiveFailures: 0,
+  vi.clearAllMocks();
+});
+
+describe('mapFundamentalsRow', () => {
+  it('maps Yahoo annual rows, accepts unix-second dates, and stores capex as a positive amount', () => {
+    const row = mapFundamentalsRow({
+      date: 1759190400, // 2025-09-30
+      operatingRevenue: 416_161,
+      netIncomeCommonStockholders: 112_010,
+      capitalExpenditure: -12_715,
+      ordinarySharesNumber: 14_773,
+    });
+    expect(row).toMatchObject({
+      periodEnd: '2025-09-30',
+      revenue: 416_161,
+      netIncome: 112_010,
+      capex: 12_715,
+      sharesOutstanding: 14_773,
+      freeCashFlow: null,
+    });
+  });
+
+  it('drops rows with no usable values and rows without a date', () => {
+    expect(mapFundamentalsRow({ date: new Date('2022-09-30'), periodType: '12M' })).toBeNull();
+    expect(mapFundamentalsRow({ operatingRevenue: 1 })).toBeNull();
   });
 });
 
-afterEach(() => {
-  vi.resetAllMocks();
-  clearMarketCache();
-});
-
-describe('verifyAgainstYahoo', () => {
-  it('marks values within 5% as match and beyond 5% as differs', () => {
-    expect(verifyAgainstYahoo(100, 104)).toBe('match');
-    expect(verifyAgainstYahoo(100, 95)).toBe('match');
-    expect(verifyAgainstYahoo(100, 110)).toBe('differs');
-    expect(verifyAgainstYahoo(0, 0)).toBe('match');
-    expect(verifyAgainstYahoo(100, null)).toBeNull();
-  });
-});
-
-describe('mergeFundamentals', () => {
-  it('prefers SEC EDGAR over Yahoo, records provenance, and verifies against Yahoo', () => {
-    const edgarCash = AAPL_EDGAR.ttm.cash!.value;
-    const edgarDebt = AAPL_EDGAR.ttm.totalDebt!.value;
-    const edgarFcf = AAPL_EDGAR.ttm.freeCashFlow!.value;
-
-    const yahooMetrics = makeMetrics({
-      Ticker: 'AAPL',
-      'Total Cash': edgarCash * 1.02, // within 5% -> match
-      'Total Debt': edgarDebt * 1.25, // > 5% -> differs
-      'FCF Actual': edgarFcf * 0.99, // within 5% -> match
-      'Net Profit Margin': 25,
-      ROE: 100,
-      'D/E': 0.72,
-      fetch_timestamp: '2026-12-29T12:00:00.000Z',
-    });
-
-    const merged = mergeFundamentals('AAPL', AAPL_EDGAR, yahooMetrics);
-    expect(merged.edgarAvailable).toBe(true);
-    expect(merged.cik).toBe('0000320193');
-
-    // Cash: EDGAR value kept, verified match
-    expect(merged.ttm.cash.source).toBe('SEC EDGAR');
-    expect(merged.ttm.cash.value).toBe(edgarCash);
-    expect(merged.ttm.cash.asOf).toBe('2026-09-26');
-    expect(merged.ttm.cash.filed).toBeTruthy();
-    expect(merged.ttm.cash.tag).toBe('CashAndCashEquivalentsAtCarryingValue');
-    expect(merged.ttm.cash.verification).toBe('match');
-
-    // Debt: EDGAR value kept, verified differs
-    expect(merged.ttm.totalDebt.source).toBe('SEC EDGAR');
-    expect(merged.ttm.totalDebt.value).toBe(edgarDebt);
-    expect(merged.ttm.totalDebt.verification).toBe('differs');
-    expect(merged.ttm.totalDebt.yahooValue).toBeCloseTo(edgarDebt * 1.25, 0);
-
-    // Derived fundamentals computed from EDGAR
-    expect(merged.ttm.netMargin.source).toBe('SEC EDGAR');
-    expect(merged.ttm.netMargin.value).toBeGreaterThan(20);
-    expect(merged.ttm.fcfMargin.source).toBe('SEC EDGAR');
-    expect(merged.ttm.roe.source).toBe('SEC EDGAR');
-    expect(merged.ttm.debtToEquity.source).toBe('SEC EDGAR');
-    expect(merged.ttm.revenueGrowthYoY.source).toBe('SEC EDGAR');
-    expect(merged.ttm.revenueGrowthYoY.value).not.toBeNull();
+describe('buildFundamentals (Yahoo only)', () => {
+  it('builds annual rows from Yahoo with derived ratios and YoY growth', () => {
+    const f = buildFundamentals('aapl', HISTORY, SNAPSHOT);
+    expect(f.ticker).toBe('AAPL');
+    expect(f.entityName).toBe('Apple Inc.');
+    expect(f.fundamentalsAvailable).toBe(true);
+    expect(f.annual.map((r) => r.label)).toEqual(['FY2024', 'FY2025']);
+    const fy25 = f.annual[1];
+    expect(fy25.revenue).toMatchObject({ value: 416_000, source: 'Yahoo Finance', asOf: '2025-09-27' });
+    expect(fy25.revenueGrowthYoY.value).toBeCloseTo(((416_000 - 391_000) / 391_000) * 100);
+    expect(fy25.netMargin.value).toBeCloseTo((112_000 / 416_000) * 100);
+    expect(fy25.debtToEquity.value).toBeCloseTo(98_600 / 73_700);
+    expect(f.annual[0].revenueGrowthYoY.value).toBeNull();
   });
 
-  it('falls back to Yahoo Finance when EDGAR is unavailable and keeps missing values null', () => {
-    const yahooMetrics = makeMetrics({
-      Ticker: 'AAPL',
-      'Total Cash': 50e9,
-      'Total Debt': 80e9,
-      'FCF Actual': 110e9,
-      'Net Profit Margin': 24.5,
-      ROE: 120,
-      'D/E': 1.1,
-      'Revenue Growth': 8.2,
-      fetch_timestamp: '2026-12-29T12:00:00.000Z',
-    });
+  it('uses Yahoo TTM flows, snapshot balance sheet, and trailing EPS', () => {
+    const { ttm } = buildFundamentals('AAPL', HISTORY, SNAPSHOT);
+    expect(ttm.revenue).toMatchObject({ value: 450_000, asOf: '2026-06-27' });
+    expect(ttm.netIncome.value).toBe(120_000);
+    expect(ttm.operatingCashFlow.value).toBe(130_000);
+    expect(ttm.freeCashFlow.value).toBe(100_000); // snapshot fallback
+    expect(ttm.dilutedEps.value).toBe(7.5);
+    expect(ttm.totalDebt.value).toBe(90_000);
+    expect(ttm.cash.value).toBe(60_000);
+    expect(ttm.stockholdersEquity.value).toBe(73_700);
+    expect(ttm.netMargin.value).toBe(26.5);
+    expect(ttm.roe.value).toBe(150);
+  });
 
-    const merged = mergeFundamentals('AAPL', null, yahooMetrics);
-    expect(merged.edgarAvailable).toBe(false);
-    expect(merged.annual).toEqual([]);
-
-    // Yahoo fallbacks work
-    expect(merged.ttm.cash).toMatchObject({
-      value: 50e9,
-      source: 'Yahoo Finance',
-      asOf: '2026-12-29T12:00:00.000Z',
-    });
-    expect(merged.ttm.totalDebt.value).toBe(80e9);
-    expect(merged.ttm.freeCashFlow.value).toBe(110e9);
-    expect(merged.ttm.netMargin.value).toBe(24.5);
-    expect(merged.ttm.roe.value).toBe(120);
-    expect(merged.ttm.debtToEquity.value).toBe(1.1);
-    expect(merged.ttm.revenueGrowthYoY.value).toBe(8.2);
-
-    // EDGAR-only metrics remain null (never 0)
-    expect(merged.ttm.revenue.value).toBeNull();
-    expect(merged.ttm.revenue.source).toBeNull();
-    expect(merged.ttm.dilutedEps.value).toBeNull();
-    expect(merged.ttm.operatingCashFlow.value).toBeNull();
+  it('keeps missing values null (never 0) when Yahoo has no data', () => {
+    const f = buildFundamentals('SPY', null, null);
+    expect(f.fundamentalsAvailable).toBe(false);
+    expect(f.annual).toEqual([]);
+    for (const m of Object.values(f.ttm)) {
+      expect(m.value).toBeNull();
+      expect(m.source).toBeNull();
+    }
   });
 });
 
 describe('Data health computation', () => {
-  const NOW = Date.parse('2026-12-30T12:00:00.000Z');
-
-  it('flags stale Yahoo (>3 days) and stale EDGAR (>15 months) thresholds accurately', () => {
-    expect(isYahooStale('2026-12-29T12:00:00.000Z', NOW)).toBe(false); // 1d
-    expect(isYahooStale('2026-12-26T00:00:00.000Z', NOW)).toBe(true); // 4.5d
-
-    expect(isEdgarAsOfStale('2026-09-26', NOW)).toBe(false); // ~3 months
-    expect(isEdgarAsOfStale('2025-06-30', NOW)).toBe(true); // 18 months
+  it('flags Yahoo snapshots older than 3 days as stale', () => {
+    const now = Date.parse('2026-12-30T00:00:00Z');
+    expect(isYahooStale('2026-12-28T00:00:00Z', now)).toBe(false);
+    expect(isYahooStale('2026-12-26T00:00:00Z', now)).toBe(true);
   });
 
-  it('computes per-stock coverage, missing, stale, and differs counts', () => {
-    const yahooMetrics = makeMetrics({
-      Ticker: 'AAPL',
-      'Current Price': 240,
-      'Market Cap': 3.5e12,
-      EV: 3.55e12,
-      'P/E': 28,
-      'Forward P/E': 25,
-      'P/B': 30,
-      PEG: 2.1,
-      'Gross Margin': 46,
-      'EBITDA Actual': 140e9,
-      'Earnings Growth': 12,
-      Beta: 1.2,
-      'Dividend Yield': 0.5,
-      'Total Debt': AAPL_EDGAR.ttm.totalDebt!.value * 1.5, // differs
-      fetch_timestamp: '2026-12-20T00:00:00.000Z', // 10 days old -> stale Yahoo
-    });
-
-    const merged = mergeFundamentals('AAPL', AAPL_EDGAR, yahooMetrics);
-    const health = buildStockDataHealth(yahooMetrics, merged, NOW);
-
+  it('reports per-stock coverage with Yahoo as the only source', () => {
+    const now = Date.parse('2026-12-01T13:00:00Z');
+    const f = buildFundamentals('AAPL', HISTORY, SNAPSHOT);
+    const health = buildStockDataHealth(SNAPSHOT, f, now);
     expect(health.total).toBe(28);
-    expect(health.available).toBe(28);
-    expect(health.missingCount).toBe(0);
-    expect(health.yahooStale).toBe(true);
-    expect(health.edgarStale).toBe(false);
-    expect(health.staleCount).toBe(12); // the 12 Yahoo-sourced metrics
-    expect(health.differsCount).toBe(1); // totalDebt
+    expect(health.available + health.missingCount).toBe(28);
+    expect(health.fundamentalsAvailable).toBe(true);
+    for (const m of health.metrics) {
+      if (!m.missing) expect(m.source).toBe('Yahoo Finance');
+    }
+    // A fiscal-year figure from 2025 is not stale under the 15-month period rule.
+    const equity = health.metrics.find((m) => m.key === 'stockholdersEquity');
+    expect(equity?.stale).toBe(false);
   });
 
-  it('computes overall data health from cached Yahoo metrics + cached EDGAR without network fetches', () => {
-    const freshTs = '2026-12-30T00:00:00.000Z';
-    const staleTs = '2026-12-20T00:00:00.000Z';
-
-    const stocks = [
-      makeMetrics({
-        Ticker: 'AAPL',
-        'Company Name': 'Apple Inc.',
-        Sector: 'Technology',
-        'Current Price': 240,
-        'P/E': 28,
-        fetch_timestamp: freshTs,
-      }),
-      makeMetrics({
-        Ticker: 'OLD',
-        'Company Name': 'Stale Corp',
-        Sector: 'Industrials',
-        'Current Price': 10,
-        fetch_timestamp: staleTs,
-      }),
-    ];
-
+  it('builds the overall overview from cached Yahoo metrics and names Yahoo as the source', () => {
     const report = buildOverallDataHealth(
-      stocks,
-      (ticker) => (ticker === 'AAPL' ? AAPL_EDGAR : undefined),
-      NOW
+      [SNAPSHOT, makeMetrics({ Ticker: 'RIVN', 'P/E': null, ROE: null })],
+      Date.parse('2026-12-30T13:00:00Z')
     );
-
     expect(report.summary.totalStocks).toBe(2);
-    expect(report.summary.edgarCachedCount).toBe(1);
-    expect(report.summary.edgarUnavailableCount).toBe(0);
-    expect(report.summary.staleStocksCount).toBe(1);
-    expect(report.edgarService.status).toBe('live');
-    expect(report.thresholds).toEqual({
-      yahooStaleDays: 3,
-      edgarStaleMonths: 15,
-      verificationTolerancePct: 5,
-    });
-
-    const aaplRow = report.stocks.find((s) => s.ticker === 'AAPL')!;
-    const oldRow = report.stocks.find((s) => s.ticker === 'OLD')!;
-    expect(aaplRow.edgarStatus).toBe('cached');
-    expect(aaplRow.total).toBe(28);
-    expect(aaplRow.edgarAsOf).toBe('2026-09-26');
-    expect(oldRow.edgarStatus).toBe('not_loaded');
-    expect(oldRow.yahooStale).toBe(true);
-    expect(oldRow.total).toBe(19);
-  });
-
-  it('surfaces degraded SEC EDGAR status and Yahoo-only fallback clearly', () => {
-    const stocks = [
-      makeMetrics({
-        Ticker: 'AAPL',
-        'Current Price': 240,
-        fetch_timestamp: '2026-12-30T00:00:00.000Z',
-      }),
-    ];
-
-    const report = buildOverallDataHealth(
-      stocks,
-      () => null,
-      NOW,
-      {
-        status: 'degraded',
-        userAgentConfigured: false,
-        lastSuccessAt: null,
-        lastErrorAt: '2026-12-30T11:55:00.000Z',
-        lastErrorReason: 'SEC ticker map HTTP 403',
-        consecutiveFailures: 2,
-      }
-    );
-
-    expect(report.edgarService.status).toBe('degraded');
-    expect(report.edgarService.lastErrorReason).toBe('SEC ticker map HTTP 403');
-    expect(report.summary.edgarUnavailableCount).toBe(1);
-    expect(report.note).toContain('SEC EDGAR is currently degraded');
+    expect(report.stocks.map((s) => s.ticker)).toEqual(['AAPL', 'RIVN']);
     expect(report.note).toContain('Yahoo Finance');
+    const text = JSON.stringify(report).toLowerCase();
+    expect(text.includes('edg' + 'ar') || text.includes('sec' + '.gov')).toBe(false);
   });
 });
 
 describe('API routes: /api/stocks/fundamentals and /api/data-health', () => {
+  const req = (url: string) => new NextRequest(`http://localhost${url}`);
+
   it('returns 400 on invalid ticker for /api/stocks/fundamentals', async () => {
-    const res = await fundamentalsRoute(
-      new NextRequest('http://localhost/api/stocks/fundamentals?ticker=bad%20ticker')
-    );
+    const res = await fundamentalsRoute(req('/api/stocks/fundamentals?ticker=%3Cbad%3E'));
     expect(res.status).toBe(400);
   });
 
-  it('returns merged EDGAR + Yahoo fundamentals and survives Yahoo or EDGAR failures', async () => {
-    vi.mocked(edgar.fetchEdgarFundamentals).mockResolvedValue(AAPL_EDGAR);
-    vi.mocked(yahoo.fetchStockMetrics).mockRejectedValue(new Error('yahoo down'));
-
-    const res = await fundamentalsRoute(
-      new NextRequest('http://localhost/api/stocks/fundamentals?ticker=aapl')
-    );
+  it('returns Yahoo fundamentals and survives Yahoo failures', async () => {
+    vi.mocked(yahoo.fetchStockMetrics).mockResolvedValue(SNAPSHOT);
+    vi.mocked(yahooFundamentals.fetchYahooFundamentals).mockResolvedValue(HISTORY);
+    let res = await fundamentalsRoute(req('/api/stocks/fundamentals?ticker=AAPL'));
     expect(res.status).toBe(200);
-    const body = await res.json();
-    expect(body.edgarAvailable).toBe(true);
-    expect(body.fundamentals.ticker).toBe('AAPL');
-    expect(body.fundamentals.annual.length).toBeGreaterThanOrEqual(5);
+    let body = await res.json();
+    expect(body.fundamentalsAvailable).toBe(true);
+    expect(body.fundamentals.annual).toHaveLength(2);
 
-    // When EDGAR is unavailable/throws, still returns 200 with Yahoo-only fallback
     clearMarketCache();
-    vi.mocked(edgar.fetchEdgarFundamentals).mockRejectedValue(new Error('SEC 403'));
-    vi.mocked(yahoo.fetchStockMetrics).mockResolvedValue(
-      makeMetrics({ Ticker: 'SHOP', 'Total Cash': 42e9 })
-    );
-    const consoleErr = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const fallbackRes = await fundamentalsRoute(
-      new NextRequest('http://localhost/api/stocks/fundamentals?ticker=SHOP')
-    );
-    consoleErr.mockRestore();
-
-    expect(fallbackRes.status).toBe(200);
-    const fallbackBody = await fallbackRes.json();
-    expect(fallbackBody.edgarAvailable).toBe(false);
-    expect(fallbackBody.fundamentals.ticker).toBe('SHOP');
-    expect(fallbackBody.fundamentals.ttm.cash.value).toBe(42e9);
-    expect(fallbackBody.fundamentals.ttm.cash.source).toBe('Yahoo Finance');
+    vi.mocked(yahooFundamentals.fetchYahooFundamentals).mockRejectedValue(new Error('down'));
+    res = await fundamentalsRoute(req('/api/stocks/fundamentals?ticker=MSFT'));
+    expect(res.status).toBe(200);
+    body = await res.json();
+    expect(body.fundamentalsAvailable).toBe(false);
+    expect(body.fundamentals.ttm.totalDebt.value).toBe(90_000);
   });
 
-  it('returns overall data health from /api/data-health without calling fetchEdgarFundamentals', async () => {
-    vi.mocked(yahoo.fetchStockMetrics).mockImplementation(async (ticker) =>
-      ticker === 'AAPL' ? makeMetrics({ Ticker: 'AAPL', 'Current Price': 200 }) : null
+  it('returns overall data health from /api/data-health', async () => {
+    vi.mocked(yahoo.fetchStockMetrics).mockImplementation(async (t: string) =>
+      makeMetrics({ Ticker: t, fetch_timestamp: new Date().toISOString() })
     );
-    vi.mocked(edgar.getCachedEdgarFundamentals).mockReturnValue(AAPL_EDGAR);
-    vi.mocked(edgar.getEdgarServiceHealth).mockReturnValue({
-      status: 'live',
-      userAgentConfigured: true,
-      lastSuccessAt: '2026-12-30T11:00:00.000Z',
-      lastErrorAt: null,
-      lastErrorReason: null,
-      consecutiveFailures: 0,
-    });
-
     const res = await dataHealthRoute();
     expect(res.status).toBe(200);
     const body = await res.json();
-    expect(body.summary.totalStocks).toBe(1);
-    expect(body.summary.edgarCachedCount).toBe(1);
-    expect(body.edgarService.status).toBe('live');
-    expect(edgar.fetchEdgarFundamentals).not.toHaveBeenCalled();
-  });
-
-  it('reports degraded EDGAR status on /api/data-health when SEC EDGAR fails', async () => {
-    vi.mocked(yahoo.fetchStockMetrics).mockImplementation(async (ticker) =>
-      ticker === 'AAPL' ? makeMetrics({ Ticker: 'AAPL', 'Current Price': 200 }) : null
-    );
-    vi.mocked(edgar.getCachedEdgarFundamentals).mockReturnValue(null);
-    vi.mocked(edgar.getEdgarServiceHealth).mockReturnValue({
-      status: 'degraded',
-      userAgentConfigured: false,
-      lastSuccessAt: null,
-      lastErrorAt: '2026-12-30T11:00:00.000Z',
-      lastErrorReason: 'SEC ticker map HTTP 403',
-      consecutiveFailures: 1,
-    });
-
-    const res = await dataHealthRoute();
-    expect(res.status).toBe(200);
-    const body = await res.json();
-    expect(body.edgarService.status).toBe('degraded');
-    expect(body.summary.edgarUnavailableCount).toBe(1);
-    expect(body.note).toContain('degraded');
+    expect(body.summary.totalStocks).toBeGreaterThan(0);
+    expect(body.note).toContain('Yahoo Finance');
+    expect(yahooFundamentals.fetchYahooFundamentals).not.toHaveBeenCalled();
   });
 });

@@ -226,60 +226,34 @@ export interface StockFetchResponse {
   cooldown: boolean;
 }
 
-export type DataSource = 'SEC EDGAR' | 'Yahoo Finance';
+export type DataSource = 'Yahoo Finance';
 
 export type VerificationStatus = 'match' | 'differs';
 
-/** A single parsed SEC EDGAR XBRL fact. */
-export interface EdgarFactPoint {
-  value: number;
+/** One fiscal-year (or trailing-twelve-month) fundamentals row from Yahoo Finance. */
+export interface YahooFundamentalsPoint {
   periodEnd: string;
-  periodStart?: string;
-  filed: string;
-  tag: string;
-  form: string;
+  revenue: number | null;
+  netIncome: number | null;
+  sharesOutstanding: number | null;
+  stockholdersEquity: number | null;
+  totalDebt: number | null;
+  cash: number | null;
+  operatingCashFlow: number | null;
+  /** Capital spending as a positive amount. */
+  capex: number | null;
+  freeCashFlow: number | null;
 }
 
-export interface EdgarAnnualRow {
-  fiscalYear: number;
-  label: string;
-  periodEnd: string;
-  revenue: EdgarFactPoint | null;
-  netIncome: EdgarFactPoint | null;
-  dilutedEps: EdgarFactPoint | null;
-  dilutedShares: EdgarFactPoint | null;
-  sharesOutstanding: EdgarFactPoint | null;
-  stockholdersEquity: EdgarFactPoint | null;
-  totalDebt: EdgarFactPoint | null;
-  cash: EdgarFactPoint | null;
-  operatingCashFlow: EdgarFactPoint | null;
-  capex: EdgarFactPoint | null;
-  freeCashFlow: EdgarFactPoint | null;
-}
-
-export interface EdgarTtm {
-  revenue: EdgarFactPoint | null;
-  netIncome: EdgarFactPoint | null;
-  dilutedEps: EdgarFactPoint | null;
-  dilutedShares: EdgarFactPoint | null;
-  sharesOutstanding: EdgarFactPoint | null;
-  stockholdersEquity: EdgarFactPoint | null;
-  totalDebt: EdgarFactPoint | null;
-  cash: EdgarFactPoint | null;
-  operatingCashFlow: EdgarFactPoint | null;
-  capex: EdgarFactPoint | null;
-  freeCashFlow: EdgarFactPoint | null;
-}
-
-export interface EdgarFundamentals {
-  cik: string;
-  entityName: string;
+export interface YahooFundamentals {
   fetchedAt: string;
-  annual: EdgarAnnualRow[];
-  ttm: EdgarTtm;
+  annual: YahooFundamentalsPoint[];
+  ttm: YahooFundamentalsPoint | null;
+  trailingEps: number | null;
+  sharesOutstanding: number | null;
 }
 
-/** A merged metric carrying provenance and optional cross-source verification. */
+/** A metric value with its source and as-of date. */
 export interface MergedMetric {
   value: number | null;
   source: DataSource | null;
@@ -314,9 +288,9 @@ export interface AnnualFundamentalsRow {
 
 export interface StockFundamentals {
   ticker: string;
-  cik: string | null;
   entityName: string | null;
-  edgarAvailable: boolean;
+  /** True when Yahoo returned annual or trailing fundamentals. */
+  fundamentalsAvailable: boolean;
   fetchedAt: string;
   annual: AnnualFundamentalsRow[];
   ttm: {
@@ -364,23 +338,9 @@ export interface StockDataHealth {
   missingCount: number;
   staleCount: number;
   differsCount: number;
-  edgarAvailable: boolean;
+  fundamentalsAvailable: boolean;
   yahooStale: boolean;
-  edgarStale: boolean;
   metrics: DataHealthMetric[];
-}
-
-export type EdgarCacheStatus = 'cached' | 'not_loaded' | 'unavailable';
-
-export type EdgarServiceStatus = 'live' | 'degraded' | 'idle';
-
-export interface EdgarServiceHealth {
-  status: EdgarServiceStatus;
-  userAgentConfigured: boolean;
-  lastSuccessAt: string | null;
-  lastErrorAt: string | null;
-  lastErrorReason: string | null;
-  consecutiveFailures: number;
 }
 
 export interface OverallStockHealthRow {
@@ -396,28 +356,20 @@ export interface OverallStockHealthRow {
   yahooAvailable: number;
   yahooTotal: number;
   yahooStale: boolean;
-  edgarStatus: EdgarCacheStatus;
-  edgarAsOf: string | null;
-  edgarStale: boolean;
   lastFetch: string | null;
 }
 
 export interface OverallDataHealthResponse {
   generatedAt: string;
-  edgarService: EdgarServiceHealth;
   summary: {
     totalStocks: number;
     avgCoveragePct: number;
     staleStocksCount: number;
     totalMissingMetrics: number;
-    edgarCachedCount: number;
-    edgarUnavailableCount: number;
-    edgarDiffersCount: number;
   };
   thresholds: {
     yahooStaleDays: number;
-    edgarStaleMonths: number;
-    verificationTolerancePct: number;
+    periodStaleMonths: number;
   };
   note: string;
   stocks: OverallStockHealthRow[];
@@ -426,7 +378,7 @@ export interface OverallDataHealthResponse {
 /** Response body of `GET /api/stocks/fundamentals`. */
 export interface StockFundamentalsResponse {
   fundamentals: StockFundamentals;
-  edgarAvailable: boolean;
+  fundamentalsAvailable: boolean;
 }
 
 export type ConvictionLevel = 'low' | 'medium' | 'high';

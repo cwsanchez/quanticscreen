@@ -1,9 +1,9 @@
 import { revalidateTag, unstable_cache } from 'next/cache';
-import { fetchEdgarFundamentals } from '@/lib/edgar';
+import { fetchYahooFundamentals } from '@/lib/yahoo-fundamentals';
 import { isEquity } from '@/lib/factors';
 import { UNIVERSE_TICKERS } from '@/lib/tickers';
 import { fetchPriceHistory, fetchStockMetrics } from '@/lib/yahoo';
-import type { EdgarFundamentals, PriceHistoryPoint, StockMetrics } from '@/types';
+import type { PriceHistoryPoint, StockMetrics, YahooFundamentals } from '@/types';
 
 export const CACHE_REVALIDATE_SECONDS = 86_400; // 24 hours
 export const CACHE_TTL_MS = CACHE_REVALIDATE_SECONDS * 1000;
@@ -22,7 +22,7 @@ export const CACHE_TAGS = {
   UNIVERSE_METRICS: 'universe-metrics',
   STOCK_METRICS: 'stock-metrics',
   PRICE_HISTORY: 'price-history',
-  EDGAR_FUNDAMENTALS: 'edgar-fundamentals',
+  FUNDAMENTALS: 'yahoo-fundamentals',
 } as const;
 
 export function stockMetricsTag(ticker: string): string {
@@ -33,8 +33,8 @@ export function priceHistoryTag(ticker: string): string {
   return `${CACHE_TAGS.PRICE_HISTORY}:${normalizeTicker(ticker)}`;
 }
 
-export function edgarFundamentalsTag(ticker: string): string {
-  return `${CACHE_TAGS.EDGAR_FUNDAMENTALS}:${normalizeTicker(ticker)}`;
+export function fundamentalsTag(ticker: string): string {
+  return `${CACHE_TAGS.FUNDAMENTALS}:${normalizeTicker(ticker)}`;
 }
 
 function normalizeTicker(ticker: string): string {
@@ -477,23 +477,22 @@ export async function getCachedPriceHistory(
 }
 
 /**
- * Loads SEC EDGAR fundamentals for any ticker, cached for 24 hours in Next.js's
- * Data Cache under `'edgar-fundamentals'`. Never throws on EDGAR failures —
- * returns `null` so callers gracefully degrade to Yahoo-only fundamentals.
+ * Loads Yahoo Finance fundamentals history (annual + trailing) for any ticker,
+ * cached for 24 hours in Next.js's Data Cache. Returns `null` when Yahoo has none.
  */
-export async function getCachedEdgarFundamentalsData(
+export async function getCachedYahooFundamentals(
   ticker: string,
   nowMs = Date.now()
-): Promise<EdgarFundamentals | null> {
+): Promise<YahooFundamentals | null> {
   const normalized = normalizeTicker(ticker);
   try {
     const { value } = await runCached(
-      ['edgar-fundamentals', normalized],
-      [CACHE_TAGS.EDGAR_FUNDAMENTALS, edgarFundamentalsTag(normalized)],
+      ['yahoo-fundamentals', normalized],
+      [CACHE_TAGS.FUNDAMENTALS, fundamentalsTag(normalized)],
       CACHE_REVALIDATE_SECONDS,
       async () => {
-        const data = await fetchEdgarFundamentals(normalized);
-        if (!data) throw new EmptyFetchError(`EDGAR unavailable for ${normalized}`);
+        const data = await fetchYahooFundamentals(normalized);
+        if (!data) throw new EmptyFetchError(`No Yahoo fundamentals for ${normalized}`);
         return data;
       },
       nowMs
@@ -501,7 +500,7 @@ export async function getCachedEdgarFundamentalsData(
     return value;
   } catch (err) {
     if (!(err instanceof EmptyFetchError)) {
-      console.error(`EDGAR fundamentals fetch failed for ${normalized}:`, err);
+      console.error(`Yahoo fundamentals fetch failed for ${normalized}:`, err);
     }
     return null;
   }

@@ -1,16 +1,11 @@
 import type {
   AnnualFundamentalsRow,
-  EdgarAnnualRow,
-  EdgarFactPoint,
-  EdgarFundamentals,
   MergedMetric,
   StockFundamentals,
   StockMetrics,
-  VerificationStatus,
+  YahooFundamentals,
+  YahooFundamentalsPoint,
 } from '@/types';
-
-/** Relative tolerance (5%) for comparing SEC EDGAR values against Yahoo Finance. */
-export const VERIFICATION_TOLERANCE = 0.05;
 
 export const EMPTY_METRIC: MergedMetric = {
   value: null,
@@ -26,102 +21,22 @@ function isFiniteNum(v: number | null | undefined): v is number {
   return typeof v === 'number' && Number.isFinite(v);
 }
 
-/**
- * Compares an EDGAR value against a Yahoo Finance value using relative tolerance.
- * Returns `null` when Yahoo has no value to compare against.
- */
-export function verifyAgainstYahoo(
-  edgarValue: number,
-  yahooValue: number | null | undefined,
-  tolerance = VERIFICATION_TOLERANCE
-): VerificationStatus | null {
-  if (!isFiniteNum(yahooValue)) return null;
-  if (edgarValue === 0 && yahooValue === 0) return 'match';
-  const scale = Math.max(Math.abs(edgarValue), Math.abs(yahooValue));
-  if (scale === 0) return 'match';
-  return Math.abs(edgarValue - yahooValue) / scale <= tolerance ? 'match' : 'differs';
-}
-
-function fromEdgarPoint(
-  point: EdgarFactPoint | null,
-  yahooValue?: number | null,
-  yahooAsOf?: string | null,
-  compareYahoo = true
+/** A Yahoo value with its as-of date, or an empty metric (shown as "—") when missing. */
+function fromYahoo(
+  value: number | null | undefined,
+  asOf: string | null | undefined,
+  tag: string | null = null
 ): MergedMetric {
-  if (point && isFiniteNum(point.value)) {
-    const verification = compareYahoo
-      ? verifyAgainstYahoo(point.value, yahooValue)
-      : null;
-    return {
-      value: point.value,
-      source: 'SEC EDGAR',
-      asOf: point.periodEnd,
-      filed: point.filed,
-      tag: point.tag,
-      verification,
-      yahooValue: verification ? (yahooValue ?? null) : null,
-    };
-  }
-
-  if (isFiniteNum(yahooValue)) {
-    return {
-      value: yahooValue,
-      source: 'Yahoo Finance',
-      asOf: yahooAsOf ?? null,
-      filed: null,
-      tag: null,
-      verification: null,
-      yahooValue: null,
-    };
-  }
-
-  return { ...EMPTY_METRIC };
-}
-
-function fromDerivedEdgar(
-  value: number | null,
-  parts: Array<EdgarFactPoint | null>,
-  yahooValue?: number | null,
-  yahooAsOf?: string | null,
-  compareYahoo = true
-): MergedMetric {
-  const validParts = parts.filter((p): p is EdgarFactPoint => p !== null);
-  if (isFiniteNum(value) && validParts.length > 0) {
-    const latestAsOf = validParts.reduce(
-      (max, p) => (p.periodEnd > max ? p.periodEnd : max),
-      validParts[0].periodEnd
-    );
-    const latestFiled = validParts.reduce(
-      (max, p) => (p.filed > max ? p.filed : max),
-      validParts[0].filed
-    );
-    const verification = compareYahoo
-      ? verifyAgainstYahoo(value, yahooValue)
-      : null;
-    return {
-      value,
-      source: 'SEC EDGAR',
-      asOf: latestAsOf,
-      filed: latestFiled,
-      tag: 'Derived (EDGAR)',
-      verification,
-      yahooValue: verification ? (yahooValue ?? null) : null,
-    };
-  }
-
-  if (isFiniteNum(yahooValue)) {
-    return {
-      value: yahooValue,
-      source: 'Yahoo Finance',
-      asOf: yahooAsOf ?? null,
-      filed: null,
-      tag: null,
-      verification: null,
-      yahooValue: null,
-    };
-  }
-
-  return { ...EMPTY_METRIC };
+  if (!isFiniteNum(value)) return { ...EMPTY_METRIC };
+  return {
+    value,
+    source: 'Yahoo Finance',
+    asOf: asOf ?? null,
+    filed: null,
+    tag,
+    verification: null,
+    yahooValue: null,
+  };
 }
 
 function safePercent(
@@ -144,199 +59,124 @@ function safeRatio(
   return numerator / denominator;
 }
 
-function computeYoYGrowth(
-  current: EdgarFactPoint | null,
-  previous: EdgarFactPoint | null
+function fiscalYear(periodEnd: string): number {
+  return Number(periodEnd.slice(0, 4));
+}
+
+/** YoY growth only between fiscal years that end about one year apart. */
+function yoyGrowth(
+  current: YahooFundamentalsPoint,
+  previous: YahooFundamentalsPoint | null
 ): number | null {
-  if (!current || !previous || previous.value <= 0) return null;
-  return ((current.value - previous.value) / Math.abs(previous.value)) * 100;
+  if (!previous || previous.revenue === null || previous.revenue <= 0) return null;
+  if (current.revenue === null) return null;
+  const gapDays =
+    (Date.parse(current.periodEnd) - Date.parse(previous.periodEnd)) / 86_400_000;
+  if (!(gapDays > 300 && gapDays < 430)) return null;
+  return ((current.revenue - previous.revenue) / previous.revenue) * 100;
 }
 
 function mapAnnualRow(
-  row: EdgarAnnualRow,
-  prevRow: EdgarAnnualRow | null
+  row: YahooFundamentalsPoint,
+  prevRow: YahooFundamentalsPoint | null
 ): AnnualFundamentalsRow {
-  const rev = row.revenue;
-  const ni = row.netIncome;
-  const fcf = row.freeCashFlow;
-  const eq = row.stockholdersEquity;
-  const debt = row.totalDebt;
-
-  const isConsecutive =
-    prevRow !== null && row.fiscalYear === prevRow.fiscalYear + 1;
-  const revGrowthVal = isConsecutive
-    ? computeYoYGrowth(rev, prevRow.revenue)
-    : null;
-
+  const end = row.periodEnd;
+  const year = fiscalYear(end);
+  const derived = 'Derived (Yahoo)';
   return {
-    fiscalYear: row.fiscalYear,
-    label: row.label,
-    periodEnd: row.periodEnd,
-    revenue: fromEdgarPoint(rev),
-    netIncome: fromEdgarPoint(ni),
-    dilutedEps: fromEdgarPoint(row.dilutedEps),
-    dilutedShares: fromEdgarPoint(row.dilutedShares),
-    sharesOutstanding: fromEdgarPoint(row.sharesOutstanding),
-    stockholdersEquity: fromEdgarPoint(eq),
-    totalDebt: fromEdgarPoint(debt),
-    cash: fromEdgarPoint(row.cash),
-    operatingCashFlow: fromEdgarPoint(row.operatingCashFlow),
-    capex: fromEdgarPoint(row.capex),
-    freeCashFlow: fromEdgarPoint(fcf),
-    revenueGrowthYoY: fromDerivedEdgar(
-      revGrowthVal,
-      isConsecutive ? [rev, prevRow.revenue] : [],
-      null,
-      null,
-      false
-    ),
-    netMargin: fromDerivedEdgar(
-      safePercent(ni?.value ?? null, rev?.value ?? null),
-      [ni, rev],
-      null,
-      null,
-      false
-    ),
-    fcfMargin: fromDerivedEdgar(
-      safePercent(fcf?.value ?? null, rev?.value ?? null),
-      [fcf, rev],
-      null,
-      null,
-      false
-    ),
-    roe: fromDerivedEdgar(
-      safePercent(ni?.value ?? null, eq?.value ?? null),
-      [ni, eq],
-      null,
-      null,
-      false
-    ),
-    debtToEquity: fromDerivedEdgar(
-      safeRatio(debt?.value ?? null, eq?.value ?? null),
-      [debt, eq],
-      null,
-      null,
-      false
-    ),
+    fiscalYear: year,
+    label: `FY${year}`,
+    periodEnd: end,
+    revenue: fromYahoo(row.revenue, end),
+    netIncome: fromYahoo(row.netIncome, end),
+    // Yahoo's annual statements don't report diluted EPS or diluted share counts.
+    dilutedEps: { ...EMPTY_METRIC },
+    dilutedShares: { ...EMPTY_METRIC },
+    sharesOutstanding: fromYahoo(row.sharesOutstanding, end),
+    stockholdersEquity: fromYahoo(row.stockholdersEquity, end),
+    totalDebt: fromYahoo(row.totalDebt, end),
+    cash: fromYahoo(row.cash, end),
+    operatingCashFlow: fromYahoo(row.operatingCashFlow, end),
+    capex: fromYahoo(row.capex, end),
+    freeCashFlow: fromYahoo(row.freeCashFlow, end),
+    revenueGrowthYoY: fromYahoo(yoyGrowth(row, prevRow), end, derived),
+    netMargin: fromYahoo(safePercent(row.netIncome, row.revenue), end, derived),
+    fcfMargin: fromYahoo(safePercent(row.freeCashFlow, row.revenue), end, derived),
+    roe: fromYahoo(safePercent(row.netIncome, row.stockholdersEquity), end, derived),
+    debtToEquity: fromYahoo(safeRatio(row.totalDebt, row.stockholdersEquity), end, derived),
   };
 }
 
 /**
- * Merges SEC EDGAR fundamentals with stored Yahoo Finance metrics.
- * - Prefers SEC EDGAR wherever EDGAR provides a value.
- * - Falls back to Yahoo Finance where Yahoo reports an equivalent metric.
- * - Cross-verifies apples-to-apples TTM / point-in-time values when both exist.
- * - Missing values remain `null`, never `0`.
+ * Builds stock fundamentals from Yahoo Finance only.
+ * - Annual rows come from Yahoo's annual fundamentals time series.
+ * - TTM flow figures come from Yahoo's trailing time series, falling back to the
+ *   quoteSummary snapshot (total revenue, operating cash flow, free cash flow).
+ * - Balance-sheet and ratio TTM values use the quoteSummary snapshot where Yahoo has them.
+ * - Missing values stay `null` (shown as "—"), never `0`.
  */
-export function mergeFundamentals(
+export function buildFundamentals(
   ticker: string,
-  edgar: EdgarFundamentals | null,
+  history: YahooFundamentals | null,
   yahoo: StockMetrics | null
 ): StockFundamentals {
   const normalizedTicker = ticker.trim().toUpperCase();
-  const yahooAsOf = yahoo?.fetch_timestamp ?? null;
+  const snapshotAsOf = yahoo?.fetch_timestamp ?? null;
+  const historyAsOf = history?.fetchedAt ?? null;
 
-  const annualRows: AnnualFundamentalsRow[] = (edgar?.annual ?? []).map(
-    (row, idx, arr) => mapAnnualRow(row, idx > 0 ? arr[idx - 1] : null)
+  const annualRows = history?.annual ?? [];
+  const annual = annualRows.map((row, idx) =>
+    mapAnnualRow(row, idx > 0 ? annualRows[idx - 1] : null)
   );
 
-  const ttm = edgar?.ttm;
-  const rev = ttm?.revenue ?? null;
-  const ni = ttm?.netIncome ?? null;
-  const fcf = ttm?.freeCashFlow ?? null;
-  const eq = ttm?.stockholdersEquity ?? null;
-  const debt = ttm?.totalDebt ?? null;
+  const ttm = history?.ttm ?? null;
+  const ttmAsOf = ttm?.periodEnd ?? historyAsOf;
 
-  // Annual YoY revenue growth from the latest two consecutive fiscal years.
-  const latestAnnualRow =
-    edgar && edgar.annual.length >= 2
-      ? edgar.annual[edgar.annual.length - 1]
-      : null;
-  const priorAnnualRow =
-    edgar && edgar.annual.length >= 2
-      ? edgar.annual[edgar.annual.length - 2]
-      : null;
-  const consecutiveAnnuals =
-    latestAnnualRow !== null &&
-    priorAnnualRow !== null &&
-    latestAnnualRow.fiscalYear === priorAnnualRow.fiscalYear + 1;
-  const edgarRevGrowth = consecutiveAnnuals
-    ? computeYoYGrowth(latestAnnualRow.revenue, priorAnnualRow.revenue)
-    : null;
+  const revenue = ttm?.revenue ?? null;
+  const netIncome = ttm?.netIncome ?? null;
+  const freeCashFlow = ttm?.freeCashFlow ?? yahoo?.['FCF Actual'] ?? null;
+  const freeCashFlowAsOf = ttm?.freeCashFlow != null ? ttmAsOf : snapshotAsOf;
+
+  // Prefer Yahoo's reported TTM margins/ratios; derive from TTM flows when absent.
+  const netMargin = yahoo?.['Net Profit Margin'] ?? safePercent(netIncome, revenue);
+  const fcfMargin = safePercent(freeCashFlow, revenue);
 
   return {
     ticker: normalizedTicker,
-    cik: edgar?.cik ?? null,
-    entityName: edgar?.entityName || yahoo?.['Company Name'] || null,
-    edgarAvailable: edgar !== null,
-    fetchedAt: edgar?.fetchedAt ?? yahooAsOf ?? new Date().toISOString(),
-    annual: annualRows,
+    entityName: yahoo?.['Company Name'] ?? null,
+    fundamentalsAvailable: history !== null && (annualRows.length > 0 || ttm !== null),
+    fetchedAt: historyAsOf ?? snapshotAsOf ?? new Date().toISOString(),
+    annual,
     ttm: {
-      revenue: fromEdgarPoint(rev),
-      netIncome: fromEdgarPoint(ni),
-      dilutedEps: fromEdgarPoint(ttm?.dilutedEps ?? null),
-      dilutedShares: fromEdgarPoint(ttm?.dilutedShares ?? null),
-      sharesOutstanding: fromEdgarPoint(ttm?.sharesOutstanding ?? null),
-      stockholdersEquity: fromEdgarPoint(eq),
-      totalDebt: fromEdgarPoint(
-        debt,
-        yahoo?.['Total Debt'],
-        yahooAsOf,
-        true
+      revenue: fromYahoo(revenue, ttmAsOf),
+      netIncome: fromYahoo(netIncome, ttmAsOf),
+      dilutedEps: fromYahoo(history?.trailingEps, historyAsOf),
+      dilutedShares: { ...EMPTY_METRIC },
+      sharesOutstanding: fromYahoo(
+        history?.sharesOutstanding ?? ttm?.sharesOutstanding,
+        historyAsOf
       ),
-      cash: fromEdgarPoint(
-        ttm?.cash ?? null,
-        yahoo?.['Total Cash'],
-        yahooAsOf,
-        true
+      // Equity isn't in the quoteSummary snapshot; use the latest annual balance sheet.
+      stockholdersEquity: (() => {
+        const latest = [...annualRows].reverse().find((r) => r.stockholdersEquity !== null);
+        return latest
+          ? fromYahoo(latest.stockholdersEquity, latest.periodEnd)
+          : { ...EMPTY_METRIC };
+      })(),
+      totalDebt: fromYahoo(yahoo?.['Total Debt'], snapshotAsOf),
+      cash: fromYahoo(yahoo?.['Total Cash'], snapshotAsOf),
+      operatingCashFlow: fromYahoo(ttm?.operatingCashFlow, ttmAsOf),
+      capex: fromYahoo(ttm?.capex, ttmAsOf),
+      freeCashFlow: fromYahoo(freeCashFlow, freeCashFlowAsOf),
+      revenueGrowthYoY: fromYahoo(yahoo?.['Revenue Growth'], snapshotAsOf),
+      netMargin: fromYahoo(
+        netMargin,
+        yahoo?.['Net Profit Margin'] != null ? snapshotAsOf : ttmAsOf,
+        yahoo?.['Net Profit Margin'] != null ? null : 'Derived (Yahoo)'
       ),
-      operatingCashFlow: fromEdgarPoint(ttm?.operatingCashFlow ?? null),
-      capex: fromEdgarPoint(ttm?.capex ?? null),
-      freeCashFlow: fromEdgarPoint(
-        fcf,
-        yahoo?.['FCF Actual'],
-        yahooAsOf,
-        true
-      ),
-      // Yahoo's `Revenue Growth` is quarterly YoY whereas EDGAR's is annual YoY,
-      // so use Yahoo as fallback only without flagging cross-definition differences.
-      revenueGrowthYoY: fromDerivedEdgar(
-        edgarRevGrowth,
-        consecutiveAnnuals
-          ? [latestAnnualRow.revenue, priorAnnualRow.revenue]
-          : [],
-        yahoo?.['Revenue Growth'],
-        yahooAsOf,
-        false
-      ),
-      netMargin: fromDerivedEdgar(
-        safePercent(ni?.value ?? null, rev?.value ?? null),
-        [ni, rev],
-        yahoo?.['Net Profit Margin'],
-        yahooAsOf,
-        true
-      ),
-      fcfMargin: fromDerivedEdgar(
-        safePercent(fcf?.value ?? null, rev?.value ?? null),
-        [fcf, rev],
-        null,
-        null,
-        false
-      ),
-      roe: fromDerivedEdgar(
-        safePercent(ni?.value ?? null, eq?.value ?? null),
-        [ni, eq],
-        yahoo?.ROE,
-        yahooAsOf,
-        true
-      ),
-      debtToEquity: fromDerivedEdgar(
-        safeRatio(debt?.value ?? null, eq?.value ?? null),
-        [debt, eq],
-        yahoo?.['D/E'],
-        yahooAsOf,
-        true
-      ),
+      fcfMargin: fromYahoo(fcfMargin, freeCashFlowAsOf, 'Derived (Yahoo)'),
+      roe: fromYahoo(yahoo?.ROE, snapshotAsOf),
+      debtToEquity: fromYahoo(yahoo?.['D/E'], snapshotAsOf),
     },
   };
 }

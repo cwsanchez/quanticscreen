@@ -589,3 +589,82 @@ export interface DailyDigestResponse {
   dataFlags: DigestDataFlag[];
   thesisComparisons: DigestThesisComparison[];
 }
+
+export type ScorecardHorizon = '1M' | '3M' | '6M' | '12M';
+
+export type HorizonReturnsMap = Record<ScorecardHorizon, number | null>;
+
+export interface ScorecardStockRow {
+  symbol: string;
+  name: string | null;
+  sector: string | null;
+  compositeScore: number;
+  price: number | null;
+  returns: HorizonReturnsMap;
+}
+
+export interface ScorecardHorizonSummary {
+  horizon: ScorecardHorizon;
+  topDecileReturn: number | null;
+  spyReturn: number | null;
+  excessReturn: number | null;
+  hitRate: number | null;
+  coveredCount: number;
+  totalCount: number;
+}
+
+export interface PortfolioComparison {
+  portfolioReturn: number | null;
+  spyReturn: number | null;
+  excessReturn: number | null;
+  hitRate: number | null;
+  beatCount: number;
+  coveredCount: number;
+  totalCount: number;
+}
+
+export interface ForwardHorizonEvaluation {
+  horizon: ScorecardHorizon;
+  status: 'elapsed' | 'pending';
+  targetDate: string;
+  daysRemaining: number;
+  portfolioReturn: number | null;
+  spyReturn: number | null;
+  excessReturn: number | null;
+  hitRate: number | null;
+  coveredCount: number;
+  totalCount: number;
+}
+
+export interface ForwardSnapshotEvaluation {
+  snapshotDate: string;
+  asOfDate: string;
+  elapsedDays: number;
+  universeCount: number;
+  topDecileTickers: string[];
+  sinceSnapshot: PortfolioComparison;
+  perStockSinceSnapshot: Array<{
+    symbol: string;
+    snapshotScore: number | null;
+    stockReturn: number | null;
+    excessReturn: number | null;
+  }>;
+  horizons: Record<ScorecardHorizon, ForwardHorizonEvaluation>;
+}
+
+export interface IndexedGrowthPoint {
+  date: string;
+  portfolio: number | null;
+  spy: number | null;
+}
+
+export interface ScorecardApiResponse {
+  asOf: string;
+  priceAsOf: string | null;
+  universeSize: number;
+  topDecileCount: number;
+  topDecile: ScorecardStockRow[];
+  backtest: ScorecardHorizonSummary[];
+  spyHistory: PriceHistoryPoint[];
+  tickerHistories: Record<string, PriceHistoryPoint[]>;
+}

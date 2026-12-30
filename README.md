@@ -24,6 +24,7 @@ QuanticScreen is a personal stock research dashboard that combines Yahoo Finance
 - **Personal Watchlist** — Sidebar showing your pinned stocks with latest prices, sparklines, and one-click access to full reports (saved in browser `localStorage` under `quanticscreen.v1`, with one-time migration from legacy `qs_local_watchlist` pins)
 - **Thesis Notes** — Per-stock investment thesis card on every `/ticker/[symbol]` page with thesis text, target / fair-value price (with live price vs. target comparison), conviction level (`low` / `medium` / `high`), tags, and created/updated timestamps — stored in your browser
 - **Daily Digest & Local Score Snapshots** — `/digest` page comparing live factor scores and prices against your browser's last previous-day snapshot (captured at most once per calendar day, bounded to 60 days): biggest score changes, new 52-week highs/lows, big price moves, thesis vs. target & crossings, upcoming Yahoo Finance earnings (via a read-only proxy), and stale/missing data flags across watchlist ∪ thesis stocks
+- **Scorecard vs SPY** — `/scorecard` page benchmarking QuanticScreen's equal-weight top-decile factor picks (retrospective backtest with explicit bias caveats), point-in-time browser-stored forward snapshots (no look-ahead bias once recorded), and your personal watchlist against SPY across 1M, 3M, 6M, and 12M horizons
 - **JSON Backup & Restore** — Export and import your browser-stored watchlist, thesis notes, and daily snapshots as a validated `.json` file (with Replace or Merge confirmation) right from the Daily Digest page
 - **Professional Stock Detail** — Sticky header with latest price, interactive chart with 8 range selectors (1D / 1W / 1M / 3M / 6M / 1Y / 5Y / Max), key-stats bar, two-column layout with factor scores, 5-year SEC EDGAR fundamental charts, ratios, growth metrics, flags, rankings, and a per-stock Data Health panel
 - **SEC EDGAR Fundamentals & 5-Year Charts** — Free XBRL company facts from SEC EDGAR (10-K/10-Q filings) for Revenue, Net Income, Diluted EPS, Cash Flow (OCF & FCF), Equity, Debt, Cash, and derived ratios, plotted across 5 fiscal years plus TTM with graceful Yahoo Finance fallbacks
@@ -209,10 +210,12 @@ src/
 │   ├── builder/page.tsx       # Custom logic builder
 │   ├── data-health/page.tsx   # Overall data-health & EDGAR status dashboard
 │   ├── digest/page.tsx        # Client-computed Daily Digest + JSON backup/restore
+│   ├── scorecard/page.tsx     # Scorecard vs SPY (backtest, forward snapshots & watchlist)
 │   └── api/
 │       ├── cron/              # Cache revalidation & universe warming (Vercel Cron)
 │       ├── data-health/       # Overall data-health overview
 │       ├── earnings/          # Read-only Yahoo Finance upcoming earnings proxy
+│       ├── scorecard/         # Top-decile factor scorecard vs SPY + batched 1Y histories
 │       └── stocks/
 │           ├── search/        # Yahoo Finance search
 │           ├── fetch/         # Fetch & score single stock (cached, 15m cooldown)
@@ -228,6 +231,7 @@ src/
 │   ├── StockDetail.tsx        # Stock detail component
 │   ├── FactorPanel.tsx        # Factor scores with "why this score" breakdown
 │   ├── FundamentalsCharts.tsx # 5-year SEC EDGAR Recharts fundamental charts
+│   ├── ScorecardCharts.tsx    # Indexed growth & horizon return comparison charts vs SPY
 │   ├── DataHealthPanel.tsx    # Per-stock Data Health panel
 │   ├── DataFreshness.tsx      # "Data as of" + cached-data warning badges
 │   └── ui/                    # shadcn/ui primitives
@@ -250,6 +254,7 @@ src/
 │   ├── useWatchlist.ts        # Watchlist hook backed by quanticscreen.v1
 │   ├── snapshots.ts           # Daily factor score snapshots & previous-day diffing
 │   ├── digest.ts              # Deterministic Daily Digest engine
+│   ├── scorecard.ts           # Horizon returns, equal-weight vs SPY, and forward snapshot math
 │   ├── earnings.ts            # Cached, timeout-bounded Yahoo Finance earnings fetcher
 │   ├── validation.ts          # Input validation for tickers, thesis notes, and dates
 │   ├── useLocalStorageList.ts # Shared localStorage list hook (Compare page)
@@ -294,6 +299,30 @@ The presets, rankings and custom builder use a separate score with the same thre
 6. **Final score** = `base_score + (base_score × boost%) + factor_boosts`
 
 Flags and factor boosts apply only when every metric they rely on is available.
+
+---
+
+## Scorecard (vs SPY)
+
+`/scorecard` (backed by `GET /api/scorecard` and `src/lib/scorecard.ts`) evaluates factor picks and personal portfolios against the S&P 500 ETF (`SPY`) across **1M** (~21 trading / 30 calendar days), **3M** (~91 days), **6M** (~182 days), and **12M** (~365 days) horizons.
+
+### Methodology
+
+- **Top-Decile Selection** — Ranks all scored equities in the curated universe by their sector-relative composite factor score (`buildPeers` + `scoreFactors`), excluding stocks without a composite score, and selects the top 10% (minimum 5 stocks, equal-weighted).
+- **Metrics Reported** — Equal-weight portfolio price return, SPY price return over the exact same window, excess return in percentage points (`portfolio − SPY`), hit rate (% of covered stocks beating SPY), and coverage count (`covered/total`, excluding stocks missing history rather than treating missing data as `0`).
+- **Single-Call Price History Batching** — `GET /api/scorecard` fetches cached 1-year daily closes for `SPY`, the current top decile, and up to 30 optional `?tickers=...` symbols (used for watchlist and historical snapshot top-decile tickers) with bounded concurrency.
+
+### Three Distinct Views
+
+1. **Retrospective Backtest (Current Top Decile vs SPY)** — Badged **Backtest**. Applies today's top-decile factor picks to the past 12 months of prices with an indexed growth chart (Base = 100), horizon bar chart, and per-stock breakdown.
+2. **Forward Tracking (Local Snapshots vs SPY)** — Badged **Forward Tracking**. Reads point-in-time score snapshots stored in your browser (`quanticscreen.v1`), freezes each snapshot date's top-decile picks with **no look-ahead bias once recorded**, tracks live "since snapshot" performance against SPY, and evaluates 1M / 3M / 6M / 12M forward buckets (marking unelapsed horizons as `Pending (Xd left)`). Includes a one-click **Capture Snapshot Now** button.
+3. **Watchlist vs SPY** — Badged **Retrospective**. Evaluates equal-weight 1M / 3M / 6M / 12M retrospective price performance for your currently pinned watchlist tickers against SPY.
+
+### Caveats
+
+- **Look-ahead bias (Backtest & Watchlist views)** — Retrospective views apply current factor rankings or current watchlist membership to historical prices; actual past rankings or entry dates would have differed. Use **Forward Tracking** snapshots for point-in-time evaluation.
+- **Survivorship bias** — The curated 58-stock universe reflects current large-cap US constituents and excludes delisted, acquired, or demoted companies.
+- **Price return only** — All return calculations use daily closing prices and exclude dividends, taxes, brokerage fees, and slippage.
 
 ---
 

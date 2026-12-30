@@ -415,3 +415,164 @@ export interface StockFundamentalsResponse {
   fundamentals: StockFundamentals;
   edgarAvailable: boolean;
 }
+
+export type ConvictionLevel = 'low' | 'medium' | 'high';
+
+export interface ThesisNote {
+  ticker: string;
+  thesis: string;
+  target_price: number | null;
+  conviction: ConvictionLevel;
+  tags: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StoredScoreSnapshot {
+  price: number | null;
+  w52_high: number | null;
+  w52_low: number | null;
+  overall: number | null;
+  value: number | null;
+  growth: number | null;
+  quality: number | null;
+  momentum: number | null;
+  health: number | null;
+}
+
+export interface LocalStoreData {
+  version: 1;
+  watchlist: string[];
+  notes: Record<string, ThesisNote>;
+  snapshots: Record<string, Record<string, StoredScoreSnapshot>>;
+  migratedLegacyWatchlist?: boolean;
+}
+
+export interface ImportSummary {
+  watchlistCount: number;
+  notesCount: number;
+  snapshotDays: number;
+}
+
+export interface ScoreSnapshot {
+  ticker: string;
+  snapshot_date: string;
+  price: number | null;
+  w52_high: number | null;
+  w52_low: number | null;
+  overall_score: number | null;
+  value_score: number | null;
+  growth_score: number | null;
+  quality_score: number | null;
+  momentum_score: number | null;
+  health_score: number | null;
+  created_at?: string;
+}
+
+export interface FactorDeltas {
+  value: number | null;
+  growth: number | null;
+  quality: number | null;
+  momentum: number | null;
+  health: number | null;
+}
+
+export interface DigestScoreChange {
+  ticker: string;
+  companyName: string | null;
+  latestOverall: number | null;
+  previousOverall: number | null;
+  overallDelta: number | null;
+  latestFactors: Record<FactorKey, number | null>;
+  factorDeltas: FactorDeltas;
+}
+
+export interface DigestExtreme {
+  ticker: string;
+  companyName: string | null;
+  kind: 'high' | 'low';
+  price: number;
+  level: number;
+  pctFromLevel: number;
+  isNew: boolean;
+}
+
+export interface DigestBigMove {
+  ticker: string;
+  companyName: string | null;
+  currentPrice: number;
+  previousPrice: number;
+  changePct: number;
+}
+
+export interface DigestEarningsItem {
+  ticker: string;
+  companyName: string | null;
+  earningsDate: string;
+  earningsDateEnd: string | null;
+  daysUntil: number;
+  isEstimate: boolean;
+}
+
+export interface DigestDataFlag {
+  ticker: string;
+  companyName: string | null;
+  noMetrics: boolean;
+  stale: boolean;
+  lastFetch: string | null;
+  missingCount: number;
+  totalMetrics: number;
+  missingPrice: boolean;
+  reasons: string[];
+}
+
+export type TargetCrossing = 'above' | 'below' | null;
+
+export interface DigestThesisComparison {
+  ticker: string;
+  companyName: string | null;
+  conviction: ConvictionLevel;
+  targetPrice: number;
+  currentPrice: number | null;
+  previousPrice: number | null;
+  /** (currentPrice - targetPrice) / targetPrice * 100. Negative = below target. */
+  pctVsTarget: number | null;
+  crossed: TargetCrossing;
+  tags: string[];
+  updatedAt: string;
+}
+
+export type EarningsAvailability = 'ok' | 'partial' | 'unavailable';
+
+export interface DailyDigestResponse {
+  digestDate: string;
+  latestSnapshotDate: string | null;
+  previousSnapshotDate: string | null;
+  todaySnapshotSaved: boolean;
+  watchlistCount: number;
+  thesisCount: number;
+  universeCount: number;
+  hasPreviousSnapshot: boolean;
+  earningsStatus: EarningsAvailability;
+  thresholds: {
+    highLowTolerancePct: number;
+    bigMoveThresholdPct: number;
+    yahooStaleDays: number;
+    missingMetricsThreshold: number;
+  };
+  counts: {
+    scoreChanges: number;
+    fiftyTwoWeekExtremes: number;
+    bigMoves: number;
+    upcomingEarnings: number;
+    dataFlags: number;
+    thesisComparisons: number;
+    targetCrossings: number;
+  };
+  scoreChanges: DigestScoreChange[];
+  fiftyTwoWeekExtremes: DigestExtreme[];
+  bigMoves: DigestBigMove[];
+  upcomingEarnings: DigestEarningsItem[];
+  dataFlags: DigestDataFlag[];
+  thesisComparisons: DigestThesisComparison[];
+}

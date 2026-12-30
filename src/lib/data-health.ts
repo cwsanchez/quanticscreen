@@ -182,7 +182,7 @@ export function buildStockDataHealth(
 }
 
 /** Core Yahoo metrics stored per stock in Supabase (used for overall health when EDGAR is not cached). */
-const YAHOO_CORE_KEYS: Array<keyof StockMetrics> = [
+export const YAHOO_CORE_KEYS: Array<keyof StockMetrics> = [
   'Current Price',
   'Market Cap',
   'EV',

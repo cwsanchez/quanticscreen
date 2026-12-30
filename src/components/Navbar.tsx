@@ -11,12 +11,14 @@ import {
   X,
   Scale,
   ShieldCheck,
+  Newspaper,
 } from 'lucide-react';
 import { useState } from 'react';
 import { GlobalSearch } from '@/components/GlobalSearch';
 
 const navItems = [
   { href: '/', label: 'Dashboard', icon: Home, exact: true },
+  { href: '/digest', label: 'Digest', icon: Newspaper, exact: false },
   { href: '/compare', label: 'Compare', icon: Scale, exact: false },
   { href: '/screener', label: 'Screener', icon: BarChart3, exact: false },
   { href: '/builder', label: 'Builder', icon: Sliders, exact: false },

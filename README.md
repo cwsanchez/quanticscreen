@@ -1,30 +1,33 @@
 # QuanticScreen
 
-Your personal stock research dashboard — built with Next.js, Supabase, and Yahoo Finance data. No sign-up required. Personal watchlist saved in your browser. Background data grows automatically.
+Your personal stock research dashboard — built with Next.js 16, Yahoo Finance, and SEC EDGAR data. **100% database-free** and ready for Vercel Hobby (free tier). No sign-up required. Watchlist, thesis notes, and daily snapshots are saved in your browser.
 
-![Next.js](https://img.shields.io/badge/Next.js-App_Router-black)
+![Next.js](https://img.shields.io/badge/Next.js-16_App_Router-black)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5-blue)
 ![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-4-38bdf8)
-![Supabase](https://img.shields.io/badge/Supabase-Postgres-3ecf8e)
+![Database](https://img.shields.io/badge/Database-None_(Zero_DB)-10b981)
 
 ---
 
 ## Overview
 
-QuanticScreen is a personal stock research dashboard that combines Yahoo Finance data with a transparent multi-factor scoring engine. Search, score, and analyze stocks with depth and flexibility. Every page is fully public — no login, no sign-up, no friction.
+QuanticScreen is a personal stock research dashboard that combines Yahoo Finance market data and SEC EDGAR XBRL filings with a transparent multi-factor scoring engine. Search, score, and analyze stocks with zero database setup and zero login friction.
 
 **Key capabilities:**
 
+- **Zero-Database Architecture** — No Postgres and no external database required. Market data for a curated 58-stock universe and any on-demand ticker lookup is cached server-side with Next.js 16's Data Cache (`unstable_cache` with 24-hour revalidation and cache tags), while personal state lives in browser `localStorage`
+- **Curated Sector-Balanced Universe** — Built-in universe (`src/data/universe.json`) of 58 liquid large-cap US stocks spanning all 11 GICS sectors (5–6 peers per sector) so the screener, custom builder, and sector-relative factor scoring work out of the box
+- **On-Demand Any-Ticker Lookups** — Searching or visiting any stock, ETF, or index outside the curated universe fetches and caches its quote, price history, and SEC EDGAR fundamentals automatically
 - **Global Search** — Persistent search bar in the top navbar (next to the logo) works on every page, with type-ahead dropdown and Enter-to-jump support
 - **Dashboard** — Hero search, pinned watchlist sidebar, and direct jump-off CTAs to every other surface
-- **Stock Comparison** — Line up 2 – 4 stocks side by side with price, 52-week range, primary metrics (with revenue/earnings growth), analyst summary, factor scores, and preset rankings
+- **Stock Comparison** — Line up 2–4 stocks side by side with price, 52-week range, primary metrics (with revenue/earnings growth), analyst summary, factor scores, and preset rankings
 - **Personal Watchlist** — Sidebar showing your pinned stocks with latest prices, sparklines, and one-click access to full reports (saved in browser `localStorage` under `quanticscreen.v1`, with one-time migration from legacy `qs_local_watchlist` pins)
 - **Thesis Notes** — Per-stock investment thesis card on every `/ticker/[symbol]` page with thesis text, target / fair-value price (with live price vs. target comparison), conviction level (`low` / `medium` / `high`), tags, and created/updated timestamps — stored in your browser
-- **Daily Digest & Local Score Snapshots** — `/digest` page comparing live M2 factor scores and prices against your browser's last previous-day snapshot (captured at most once per calendar day, bounded to 60 days): biggest score changes, new 52-week highs/lows, big price moves, thesis vs. target & crossings, upcoming Yahoo Finance earnings (via a read-only proxy), and stale/missing data flags across watchlist ∪ thesis stocks
+- **Daily Digest & Local Score Snapshots** — `/digest` page comparing live factor scores and prices against your browser's last previous-day snapshot (captured at most once per calendar day, bounded to 60 days): biggest score changes, new 52-week highs/lows, big price moves, thesis vs. target & crossings, upcoming Yahoo Finance earnings (via a read-only proxy), and stale/missing data flags across watchlist ∪ thesis stocks
 - **JSON Backup & Restore** — Export and import your browser-stored watchlist, thesis notes, and daily snapshots as a validated `.json` file (with Replace or Merge confirmation) right from the Daily Digest page
 - **Professional Stock Detail** — Sticky header with latest price, interactive chart with 8 range selectors (1D / 1W / 1M / 3M / 6M / 1Y / 5Y / Max), key-stats bar, two-column layout with factor scores, 5-year SEC EDGAR fundamental charts, ratios, growth metrics, flags, rankings, and a per-stock Data Health panel
 - **SEC EDGAR Fundamentals & 5-Year Charts** — Free XBRL company facts from SEC EDGAR (10-K/10-Q filings) for Revenue, Net Income, Diluted EPS, Cash Flow (OCF & FCF), Equity, Debt, Cash, and derived ratios, plotted across 5 fiscal years plus TTM with graceful Yahoo Finance fallbacks
-- **Data Health Monitoring** — Per-stock metric provenance (SEC EDGAR vs Yahoo Finance), as-of dates, staleness and cross-source verification flags, plus an overall `/data-health` overview across all stored stocks
+- **Data Health Monitoring** — Per-stock metric provenance (SEC EDGAR vs Yahoo Finance), as-of dates, staleness and cross-source verification flags, plus an overall `/data-health` overview showing live vs. degraded EDGAR status (Yahoo-only fallback visibility) across the tracked universe
 - **Honest Data** — Missing values show as "—" and are left out of scoring instead of counting as zero. Every page shows when its data was fetched, and stock pages warn when a live refresh failed
 - **Sector-Relative Factor Scores** — Value, Growth, Quality, Momentum and Health scored 0–100 against sector peers, with a composite, data coverage, and a "why this score" breakdown for every metric
 - **Preset Scoring** — Weighted scoring across 8 default metrics (16 available in the builder), re-normalized over the metrics each company actually reports
@@ -32,8 +35,6 @@ QuanticScreen is a personal stock research dashboard that combines Yahoo Finance
 - **5 Built-in Presets** — Overall, Value, Growth, Momentum, Quality — each with tuned flag boost weights
 - **Advanced Screener** — TanStack Table v8 with sorting, minimum-score filters, column visibility, data coverage, pagination, and CSV export
 - **Custom Logic Builder** — Build your own scoring strategy: select metrics, adjust weights, configure flag boosts, preview results
-- **Auto-Insert Tickers** — Searching a ticker that doesn't exist in the database automatically fetches and inserts it
-- **Smart Background Population** — Cron job automatically populates ~500 prioritized tickers (S&P 500 + top market-cap + frequently searched) and refreshes recently viewed and stale stocks, so the database grows naturally
 - **Dark Mode** — Professional finance-grade UI with dark theme and responsive design
 
 ---
@@ -42,16 +43,17 @@ QuanticScreen is a personal stock research dashboard that combines Yahoo Finance
 
 | Layer | Technology |
 |-------|-----------|
-| Framework | Next.js (App Router) |
+| Framework | Next.js 16 (App Router + Data Cache) |
 | Language | TypeScript 5 |
 | Styling | Tailwind CSS 4 + shadcn/ui + Radix UI |
 | Data Table | @tanstack/react-table v8 |
 | Charts | Recharts |
-| Database | Supabase (PostgreSQL) |
+| Server Caching | Next.js `unstable_cache` + `revalidateTag` (zero database) |
+| Browser Persistence | `localStorage` (`quanticscreen.v1`) + JSON export/import |
 | Data Sources | yahoo-finance2 v3+ & SEC EDGAR XBRL API (server-side) |
 | Icons | lucide-react |
 | Tests | Vitest |
-| Deployment | Vercel |
+| Deployment | Vercel Hobby (free tier) |
 
 ---
 
@@ -60,7 +62,8 @@ QuanticScreen is a personal stock research dashboard that combines Yahoo Finance
 ### Prerequisites
 
 - **Node.js 20.9+** (22 recommended) and npm
-- A free [Supabase](https://supabase.com) project
+
+No database or external account is required to run locally!
 
 ### 1. Clone and install
 
@@ -70,66 +73,28 @@ cd quanticscreen
 npm install
 ```
 
-### 2. Set up Supabase (database only)
+### 2. Environment variables (optional for local dev)
 
-1. Go to your [Supabase Dashboard](https://supabase.com/dashboard) and create a project (or use an existing one).
-2. Open the **SQL Editor** and run each migration in order:
-   - `supabase/migrations/001_initial_schema.sql` — core tables
-   - `supabase/migrations/002_user_watchlists.sql` — watchlist table (unused; kept for schema compatibility)
-   - `supabase/migrations/003_ai_reviews.sql` — recently-viewed tracking, plus a legacy table the app no longer uses
-   - `supabase/migrations/004_stock_news.sql` — legacy table the app no longer uses
-   - `supabase/migrations/005_stock_quote_type.sql` — security type (equity, ETF, …) per ticker
-   - `supabase/migrations/006_rls_and_security.sql` — row level security; blocks direct access with the public keys (requires Postgres 15+)
-
-This creates the following tables and views:
-
-| Object | Purpose |
-|--------|---------|
-| `stocks` | Ticker reference table (ticker, company name, sector, industry, security type) |
-| `metric_fetches` | Raw metric data from Yahoo Finance |
-| `latest_metrics` | View — most recent metrics per ticker |
-| `processed_results` | Scoring results (unused; scores are computed on request) |
-| `price_history` | Historical price data (JSON) |
-| `metadata` | Key-value store for app state (e.g. last fetch time) |
-
----
-
-## Environment Variables
-
-Copy the example file and fill in your values:
+Copy the example file if you want to test `/api/cron` or set a custom SEC EDGAR User-Agent:
 
 ```bash
 cp .env.local.example .env.local
 ```
 
-Then edit `.env.local` with your actual keys. You can find these in your **Supabase Dashboard → Project Settings → API**:
-
 ```bash
-# Supabase project URL (Settings → API → Project URL)
-NEXT_PUBLIC_SUPABASE_URL=https://your-project.supabase.co
-
-# Supabase Publishable key (Settings → API → Project API keys → "Publishable key")
-NEXT_PUBLIC_SUPABASE_ANON_KEY=your-publishable-key-here
-
-# Supabase Secret key (Settings → API → Project API keys → "Secret key")
-# Server-side only — never expose to client
-SUPABASE_SERVICE_ROLE_KEY=your-secret-key-here
-
-# Bearer token for /api/cron. The endpoint rejects every request until this is set.
+# Bearer token for /api/cron (revalidates & warms the curated universe cache).
+# The endpoint fails closed (401) until this is set.
 CRON_SECRET=your-cron-secret-here
 
-# Optional (local development / testing only):
-# SEC EDGAR User-Agent header, "AppName contact-email". If unset, a placeholder is used and a warning is logged.
-# SEC rejects User-Agent values containing github.com.
-# SEC_USER_AGENT=YourApp your-email@example.com
+# Optional: SEC EDGAR User-Agent header ("AppName contact@example.com").
+# Defaults to "QuanticScreen contact@example.com" if unset.
+# Note: SEC rejects User-Agent values containing github.com.
+# SEC_USER_AGENT=QuanticScreen contact@example.com
 
-# Load SEC EDGAR JSON fixtures (company_tickers.json + CIK##########.json) from a local directory instead of the network
+# Optional: load SEC EDGAR JSON fixtures (company_tickers.json + CIK##########.json)
+# from a local directory for offline development/testing.
 # SEC_FIXTURE_DIR=/path/to/edgar-fixtures
 ```
-
-> **Supabase UI label mapping:**
-> - `NEXT_PUBLIC_SUPABASE_ANON_KEY` → the **"Publishable key"** in the Supabase dashboard
-> - `SUPABASE_SERVICE_ROLE_KEY` → the **"Secret key"** in the Supabase dashboard
 
 ---
 
@@ -139,9 +104,7 @@ CRON_SECRET=your-cron-secret-here
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000). You should see the dashboard with a search bar.
-
-If your Supabase connection is configured correctly and you've run the migrations, the app is fully functional. Just search any ticker to start — it will be auto-fetched and added to the database.
+Open [http://localhost:3000](http://localhost:3000). Everything works immediately with zero database configuration.
 
 ### Checks
 
@@ -156,42 +119,48 @@ GitHub Actions runs all four on every pull request and on pushes to `main` (`.gi
 
 ---
 
-## How Data Gets Populated
+## Database-Free Architecture & Caching
 
-There are two ways stocks enter the database:
+### Curated Built-in Universe
 
-1. **On-demand search** — Searching a ticker that doesn't exist auto-fetches it from Yahoo Finance and inserts it. Viewing a ticker also marks it as "recently viewed" so the cron prioritizes keeping its metrics fresh.
-2. **Background cron job** — Every run populates missing tickers from a prioritized ~500-ticker list and refreshes metrics for recently viewed and stale stocks.
+`src/data/universe.json` (exported via `src/lib/tickers.ts` as `UNIVERSE_STOCKS`, `UNIVERSE_TICKERS`, and `DEFAULT_TICKERS`) defines a liquid, sector-balanced universe of **58 large-cap US equities** covering all **11 GICS sectors** (5–6 stocks per sector).
 
-No manual seeding is required. The database grows naturally over time.
+- The screener (`/screener`), custom builder (`/builder`), peer factor scoring, and `/data-health` all operate over this curated universe.
+- On-demand lookups for **any ticker outside the curated universe** (`/api/stocks/fetch`, `/api/stocks/history`, `/api/stocks/fundamentals`, `/ticker/[symbol]`) work seamlessly — metrics, 1Y price history, and EDGAR fundamentals are fetched and cached per ticker.
 
-### Caching and freshness
+### Next.js 16 Server-Side Caching (`src/lib/market-cache.ts`)
 
-- Stock metrics are reused for 24 hours, then re-fetched the next time the stock is viewed.
-- The Refresh button re-fetches immediately, limited to once every 15 minutes per ticker.
-- If Yahoo Finance fails, the last stored metrics are shown with a warning.
-- One year of daily prices is cached for 24 hours. Intraday, 5Y, and Max charts are always fetched live.
+All external market data is cached server-side with Next.js 16's `unstable_cache` (24-hour `revalidate: 86400`) and tagged for targeted invalidation via `revalidateTag(tag, { expire: 0 })`:
+
+| Cache Domain | Cache Tag(s) | TTL | Behavior |
+|--------------|--------------|-----|----------|
+| Curated Universe | `universe-metrics` | 24h | Fetched concurrently (8 at a time) with per-ticker failure resilience so one failing ticker never breaks the universe |
+| Per-Ticker Quote Metrics | `stock-metrics`, `stock-metrics:<TICKER>` | 24h | Works for universe and out-of-universe tickers; preserves `fetch_timestamp`; 15-minute force-refresh cooldown; stale fallback if Yahoo fails |
+| 1-Year Price History | `price-history`, `price-history:<TICKER>` | 24h | Caches 1Y daily closes and trims `1M` / `3M` / `6M` / `1Y` subsets cleanly without extra Yahoo requests; `1D`, `1W`, `5Y`, `Max` fetch live |
+| SEC EDGAR Fundamentals | `edgar-fundamentals`, `edgar-fundamentals:<TICKER>` | 24h | Lazy per-ticker fetch; transient errors are never cached for 24h and fall back cleanly to Yahoo Finance |
+
+Outside a Next.js runtime (such as Vitest unit tests), `market-cache.ts` falls back cleanly to an equivalent in-process TTL + tag cache.
 
 ### Browser Storage (Notes, Watchlist & Snapshots)
 
-Your personal watchlist, per-stock thesis notes, and daily score snapshots live entirely in the browser under a single versioned `localStorage` key (`quanticscreen.v1`) — no database or account is used for M4 data:
+Your personal watchlist, per-stock thesis notes, and daily score snapshots live entirely in the browser under a single versioned `localStorage` key (`quanticscreen.v1`):
 
 - **One-time migration** — Existing pins stored under the legacy `qs_local_watchlist` key are automatically migrated into `quanticscreen.v1` once.
-- **Daily score snapshots** — Visiting `/digest` (or `/screener`) records a snapshot of all stored stocks' current prices, 52-week ranges, and M2 factor scores at most once per calendar day, keeping up to 60 days of history.
+- **Daily score snapshots** — Visiting `/digest` (or `/screener`) records a snapshot of tracked stocks' current prices, 52-week ranges, and factor scores at most once per calendar day, keeping up to 60 days of history.
 - **Client-side Daily Digest** — `/digest` compares live current scores against the most recent previous-day local snapshot (ignoring today's snapshot). Upcoming earnings are fetched on demand from Yahoo Finance via a read-only `GET /api/earnings` proxy.
 - **Export & Import** — Use the **My Data** card on `/digest` to download a `.json` backup or restore/merge a validated backup file into another browser.
 
-### SEC EDGAR fundamentals & Data Health
+### SEC EDGAR Fundamentals & Graceful Degradation
 
 - **Source & endpoints** — Uses SEC's free public ticker map (`sec.gov/files/company_tickers.json`) and XBRL company facts (`data.sec.gov/api/xbrl/companyfacts/CIK##########.json`), requiring no API key.
-- **User-Agent & rate limit** — Every request sends a `User-Agent` taken from the `SEC_USER_AGENT` env var (`AppName contact-email`). If it is unset, a placeholder without github.com is sent and a warning is logged. SEC rejects User-Agent values containing github.com and `Accept-Encoding: gzip, deflate`. Outbound SEC calls are serialized through an in-process throttle (≥150 ms between request starts, well under SEC's 10 req/s limit) with a 10 s timeout.
-- **In-memory caching** — The ticker→CIK map is cached for 24 hours, parsed company facts for 12 hours, and unknown tickers / error responses for 15 minutes. Concurrent requests for the same CIK are deduplicated. If EDGAR is unavailable, the app falls back to Yahoo Finance without breaking the page.
+- **User-Agent & rate limit** — Every request sends a `User-Agent` taken from `SEC_USER_AGENT` (`AppName contact@example.com`). If unset, a non-github placeholder (`QuanticScreen contact@example.com`) is used and a warning is logged. Outbound SEC calls are serialized through an in-process throttle (≥150 ms between request starts, well under SEC's 10 req/s limit) with a 10 s timeout.
+- **Graceful Yahoo-only fallback** — If SEC EDGAR returns 403/5xx/timeouts or is unreachable in production, every page and API endpoint continues working seamlessly using Yahoo Finance metrics, and `/data-health` surfaces the degraded EDGAR status and Yahoo-only fallback banner clearly.
 - **5-Year Charts** — Stock detail pages display 5 fiscal years (plus TTM / Latest when newer than the last 10-K) for Revenue & Net Income, Diluted EPS, Operating & Free Cash Flow, and Equity / Total Debt / Cash, alongside the 5Y price history chart.
-- **Data Health** — Each stock detail page has a **Data Health** tab showing coverage across 28 metrics, data source, as-of date, missing/stale flags (Yahoo > 3 days; EDGAR period end > 15 months), and cross-source verification (±5% tolerance vs Yahoo Finance). The `/data-health` page aggregates health across all stored stocks from stored Yahoo metrics plus in-memory cached EDGAR data so loading it never hammers SEC.
+- **Data Health** — Each stock detail page has a **Data Health** tab showing coverage across 28 metrics, data source, as-of date, missing/stale flags (Yahoo > 3 days; EDGAR period end > 15 months), and cross-source verification (±5% tolerance vs Yahoo Finance). `/data-health` aggregates health across the tracked universe without bursting requests against SEC.
 
 ---
 
-## Background Cron
+## Background Cron (Vercel Hobby Compatible)
 
 The app includes a Vercel Cron job configured in `vercel.json`:
 
@@ -206,28 +175,23 @@ The app includes a Vercel Cron job configured in `vercel.json`:
 }
 ```
 
-This hits `GET /api/cron` once per weekday at 22:00 UTC, after the US market close (a schedule that is valid on the Vercel Hobby plan). On every run, the handler:
+This hits `GET /api/cron` once per weekday at 22:00 UTC, after the US market close (valid on Vercel Hobby free tier). On every run, the handler:
 
-1. **Populates missing priority tickers** — up to 15 tickers from the ~500-ticker list that aren't in the database yet.
-2. **Refreshes stale metrics** — up to 35 tickers not fetched since the last market close: recently viewed ones first, then the oldest data.
-3. **Prunes** metric entries older than 7 days, always keeping the latest per ticker.
-
-Fetches are spaced out with randomized delays to avoid rate limits, and no new fetch starts after 270 seconds so the run fits Vercel's 300-second limit. In practice that time limit, not the ticker limits, usually ends a run.
-
-The endpoint requires `Authorization: Bearer <CRON_SECRET>` and returns 401 if `CRON_SECRET` is not configured. Vercel sends this header automatically once the variable is set.
+1. Verifies `Authorization: Bearer <CRON_SECRET>` (fails closed with `401` if `CRON_SECRET` is unset or empty).
+2. Revalidates the `'universe-metrics'` and `'stock-metrics'` cache tags immediately (`{ expire: 0 }`).
+3. Warms the 58-stock curated universe concurrently (8 at a time) within a 45-second soft time budget (`maxDuration = 60` for Vercel Hobby).
+4. Returns `{ refreshed, failed, universeSize, refreshedAt, timedOut }`.
 
 ---
 
-## Deploying to Vercel
+## Deploying to Vercel (Hobby Free Tier)
 
 1. **Push** your repo to GitHub
 2. **Import** the project on [vercel.com](https://vercel.com)
 3. **Add environment variables** in the Vercel dashboard:
-   - `NEXT_PUBLIC_SUPABASE_URL`
-   - `NEXT_PUBLIC_SUPABASE_ANON_KEY` (the Publishable key from Supabase)
-   - `SUPABASE_SERVICE_ROLE_KEY` (the Secret key from Supabase)
-   - `CRON_SECRET`
-4. **Deploy** — the cron job runs every weekday after the US market close
+   - `CRON_SECRET` — random secret token for `/api/cron`
+   - `SEC_USER_AGENT` *(recommended)* — e.g. `QuanticScreen your-email@example.com` so SEC EDGAR accepts production requests
+4. **Deploy** — zero database provisioning required; the weekday cron warms the curated universe cache automatically
 
 ---
 
@@ -235,24 +199,26 @@ The endpoint requires `Authorization: Bearer <CRON_SECRET>` and returns 401 if `
 
 ```
 src/
-├── app/                        # Next.js App Router pages
+├── data/
+│   └── universe.json          # Curated 58-stock universe across all 11 GICS sectors
+├── app/                       # Next.js App Router pages
 │   ├── page.tsx               # Dashboard — search + watchlist sidebar
 │   ├── screener/page.tsx      # Stock screener with TanStack table
 │   ├── compare/page.tsx       # Side-by-side comparison
 │   ├── ticker/[symbol]/       # Stock detail page
 │   ├── builder/page.tsx       # Custom logic builder
-│   ├── data-health/page.tsx   # Overall data-health dashboard
+│   ├── data-health/page.tsx   # Overall data-health & EDGAR status dashboard
 │   ├── digest/page.tsx        # Client-computed Daily Digest + JSON backup/restore
 │   └── api/
-│       ├── cron/              # Background population + refresh (Vercel Cron)
+│       ├── cron/              # Cache revalidation & universe warming (Vercel Cron)
 │       ├── data-health/       # Overall data-health overview
 │       ├── earnings/          # Read-only Yahoo Finance upcoming earnings proxy
 │       └── stocks/
 │           ├── search/        # Yahoo Finance search
-│           ├── fetch/         # Fetch & score single stock (auto-inserts, marks recently viewed)
+│           ├── fetch/         # Fetch & score single stock (cached, 15m cooldown)
 │           ├── fundamentals/  # SEC EDGAR + Yahoo merged 5-year fundamentals & TTM
-│           ├── history/       # Price history for the chart ranges
-│           └── process/       # Score all stocks (GET preset, POST custom)
+│           ├── history/       # Price history (1Y cached + subset trimming)
+│           └── process/       # Score curated universe (GET preset, POST custom)
 ├── components/
 │   ├── Navbar.tsx             # Navigation bar
 │   ├── GlobalSearch.tsx       # Type-ahead ticker search
@@ -266,11 +232,11 @@ src/
 │   ├── DataFreshness.tsx      # "Data as of" + cached-data warning badges
 │   └── ui/                    # shadcn/ui primitives
 ├── lib/
-│   ├── supabase.ts            # Supabase client (service role for DB ops)
-│   ├── db.ts                  # Supabase database operations
+│   ├── market-cache.ts        # Database-free Next.js Data Cache layer & universe batching
+│   ├── tickers.ts             # Curated universe exports & sector metadata
 │   ├── yahoo.ts               # Yahoo Finance data fetcher (v3+ API)
 │   ├── edgar-parser.ts        # SEC EDGAR XBRL companyfacts parser & TTM logic
-│   ├── edgar.ts               # Rate-limited, cached SEC EDGAR client
+│   ├── edgar.ts               # Rate-limited, cached SEC EDGAR client + service health
 │   ├── fundamentals.ts        # SEC EDGAR + Yahoo Finance source merge & verification
 │   ├── data-health.ts         # Per-stock and overall data-health calculations
 │   ├── factors.ts             # Sector-relative factor scores
@@ -282,15 +248,14 @@ src/
 │   ├── local-store.ts         # Versioned localStorage store (quanticscreen.v1), migration, snapshots, JSON export/import
 │   ├── useLocalStore.ts       # SSR-safe React subscription hook for quanticscreen.v1
 │   ├── useWatchlist.ts        # Watchlist hook backed by quanticscreen.v1
-│   ├── snapshots.ts           # Daily M2 score snapshots & previous-day diffing
+│   ├── snapshots.ts           # Daily factor score snapshots & previous-day diffing
 │   ├── digest.ts              # Deterministic Daily Digest engine
 │   ├── earnings.ts            # Cached, timeout-bounded Yahoo Finance earnings fetcher
 │   ├── validation.ts          # Input validation for tickers, thesis notes, and dates
 │   ├── useLocalStorageList.ts # Shared localStorage list hook (Compare page)
-│   ├── tickers.ts             # Default + prioritized ticker lists
 │   └── utils.ts               # Utility functions, CSV export
-├── types/index.ts              # TypeScript interfaces
-└── __tests__/                  # Unit tests
+├── types/index.ts             # TypeScript interfaces
+└── __tests__/                 # Unit tests
 ```
 
 ---
@@ -320,7 +285,6 @@ ETFs and funds are not scored. The stock page lists every metric with the stock'
 ## Preset Score Algorithm
 
 The presets, rankings and custom builder use a separate score with the same thresholds for every sector. It can exceed 100.
-
 
 1. **Normalize** each available metric to 0–100 using metric-specific functions. Missing values, and multiples that are zero or negative (P/E, forward P/E, P/B, PEG), are left out
 2. **Weight** and average the normalized scores over the available metrics' weights → `base_score`, with `data_coverage` recording how many metrics were used

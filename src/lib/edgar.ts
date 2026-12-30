@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import type { EdgarFundamentals } from '@/types';
+import type { EdgarFundamentals, EdgarServiceHealth } from '@/types';
 import { padCik, parseCompanyFacts, type SecCompanyFacts } from './edgar-parser';
 
 /**
@@ -122,6 +122,22 @@ export class EdgarClient {
   private inFlightFacts = new Map<string, Promise<EdgarFundamentals | null>>();
   private tickerToCikIndex = new Map<string, string>();
 
+  private lastSuccessAt: string | null = null;
+  private lastErrorAt: string | null = null;
+  private lastErrorReason: string | null = null;
+  private consecutiveFailures = 0;
+
+  private recordSuccess(): void {
+    this.lastSuccessAt = new Date(this.now()).toISOString();
+    this.consecutiveFailures = 0;
+  }
+
+  private recordFailure(reason: string): void {
+    this.lastErrorAt = new Date(this.now()).toISOString();
+    this.lastErrorReason = reason;
+    this.consecutiveFailures += 1;
+  }
+
   constructor(options: EdgarClientOptions = {}) {
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.minIntervalMs = options.minIntervalMs ?? SEC_MIN_INTERVAL_MS;
@@ -198,17 +214,24 @@ export class EdgarClient {
           );
         } else {
           const res = await this.scheduleSecFetch(SEC_TICKERS_URL);
-          if (!res || !res.ok) return null;
+          if (!res || !res.ok) {
+            this.recordFailure(
+              res ? `SEC ticker map HTTP ${res.status}` : 'SEC ticker map unreachable'
+            );
+            return null;
+          }
           raw = (await res.json()) as Record<string, SecTickerEntry>;
         }
         if (!raw) return null;
         const map = parseTickerMap(raw);
+        this.recordSuccess();
         this.tickerMapCache = {
           value: map,
           expiresAt: this.now() + this.tickerMapTtlMs,
         };
         return map;
       } catch {
+        this.recordFailure('Failed to parse SEC ticker map');
         return null;
       } finally {
         this.inFlightTickerMap = null;
@@ -260,6 +283,14 @@ export class EdgarClient {
         } else {
           const res = await this.scheduleSecFetch(SEC_COMPANY_FACTS_URL(padded));
           if (!res || !res.ok) {
+            // 404 simply means the entity has no XBRL companyfacts; other errors indicate SEC degradation.
+            if (!res || res.status !== 404) {
+              this.recordFailure(
+                res
+                  ? `SEC company facts HTTP ${res.status}`
+                  : 'SEC company facts unreachable'
+              );
+            }
             // Cache 404 or failures briefly to avoid hammering SEC.
             this.factsCache.set(padded, {
               value: null,
@@ -281,12 +312,14 @@ export class EdgarClient {
         const parsed = parseCompanyFacts(raw, {
           fetchedAt: new Date(this.now()).toISOString(),
         });
+        this.recordSuccess();
         this.factsCache.set(padded, {
           value: parsed,
           expiresAt: this.now() + this.factsTtlMs,
         });
         return parsed;
       } catch {
+        this.recordFailure('Failed to parse SEC company facts');
         this.factsCache.set(padded, {
           value: null,
           expiresAt: this.now() + this.negativeTtlMs,
@@ -335,6 +368,23 @@ export class EdgarClient {
     return cached.value;
   }
 
+  getHealthStatus(): EdgarServiceHealth {
+    const status =
+      this.consecutiveFailures > 0
+        ? 'degraded'
+        : this.lastSuccessAt !== null
+          ? 'live'
+          : 'idle';
+    return {
+      status,
+      userAgentConfigured: Boolean(process.env.SEC_USER_AGENT?.trim()),
+      lastSuccessAt: this.lastSuccessAt,
+      lastErrorAt: this.lastErrorAt,
+      lastErrorReason: this.lastErrorReason,
+      consecutiveFailures: this.consecutiveFailures,
+    };
+  }
+
   clearCache(): void {
     this.tickerMapCache = null;
     this.inFlightTickerMap = null;
@@ -342,6 +392,10 @@ export class EdgarClient {
     this.negativeTickerCache.clear();
     this.inFlightFacts.clear();
     this.tickerToCikIndex.clear();
+    this.lastSuccessAt = null;
+    this.lastErrorAt = null;
+    this.lastErrorReason = null;
+    this.consecutiveFailures = 0;
   }
 }
 
@@ -361,6 +415,10 @@ export function getCachedEdgarFundamentals(
   ticker: string
 ): EdgarFundamentals | null | undefined {
   return defaultClient.getCachedFundamentals(ticker);
+}
+
+export function getEdgarServiceHealth(): EdgarServiceHealth {
+  return defaultClient.getHealthStatus();
 }
 
 export function clearEdgarCache(): void {

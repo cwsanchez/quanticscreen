@@ -268,7 +268,7 @@ export default function DataHealthPage() {
           {/* Summary Stats */}
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
             <SummaryCard
-              label="Stored Stocks"
+              label="Tracked Stocks"
               value={String(report.summary.totalStocks)}
               sub={`Generated ${formatRelativeTime(report.generatedAt)}`}
             />
@@ -290,15 +290,53 @@ export default function DataHealthPage() {
               sub="Across active sources"
             />
             <SummaryCard
-              label="EDGAR Cached"
-              value={`${report.summary.edgarCachedCount}/${report.summary.totalStocks}`}
+              label="SEC EDGAR"
+              value={
+                report.edgarService?.status === 'degraded'
+                  ? 'Degraded'
+                  : report.edgarService?.status === 'live'
+                    ? `Live (${report.summary.edgarCachedCount}/${report.summary.totalStocks})`
+                    : `${report.summary.edgarCachedCount}/${report.summary.totalStocks}`
+              }
               sub={
-                report.summary.edgarDiffersCount > 0
-                  ? `${report.summary.edgarDiffersCount} values differ from Yahoo`
-                  : 'Fetched lazily per stock'
+                report.edgarService?.status === 'degraded'
+                  ? 'Yahoo-only fallback active'
+                  : report.summary.edgarUnavailableCount > 0
+                    ? `${report.summary.edgarUnavailableCount} unavailable · Yahoo fallback`
+                    : report.summary.edgarDiffersCount > 0
+                      ? `${report.summary.edgarDiffersCount} values differ from Yahoo`
+                      : 'Fetched lazily per stock'
+              }
+              highlight={
+                report.edgarService?.status === 'degraded'
+                  ? 'warning'
+                  : report.edgarService?.status === 'live'
+                    ? 'success'
+                    : undefined
               }
             />
           </div>
+
+          {report.edgarService?.status === 'degraded' && (
+            <Card className="border-amber-500/40 bg-amber-500/5">
+              <CardContent className="flex items-start gap-2.5 p-3.5 text-xs text-amber-400">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                <div>
+                  <p className="font-medium">
+                    SEC EDGAR is currently degraded — running in Yahoo-only fallback mode.
+                  </p>
+                  <p className="mt-0.5 text-amber-300/80">
+                    {report.edgarService.lastErrorReason
+                      ? `Last error: ${report.edgarService.lastErrorReason}. `
+                      : ''}
+                    {!report.edgarService.userAgentConfigured
+                      ? 'Set SEC_USER_AGENT ("AppName contact@example.com") in your environment so SEC accepts requests.'
+                      : 'Yahoo Finance metrics remain live and unaffected.'}
+                  </p>
+                </div>
+              </CardContent>
+            </Card>
+          )}
 
           {/* Explanation Banner */}
           <Card className="border-border/30 bg-card/30">
@@ -373,7 +411,7 @@ export default function DataHealthPage() {
               {rows.length === 0 ? (
                 <div className="py-12 text-center text-sm text-muted-foreground">
                   {report.stocks.length === 0
-                    ? 'No stocks are stored yet. Search a ticker to populate the database.'
+                    ? 'No universe stocks are cached yet. Refresh to load market data.'
                     : 'No stocks match the current filter.'}
                 </div>
               ) : (

@@ -243,8 +243,8 @@ export default function ComparePage() {
     }
   }, [symbols]);
 
-  // Loading a symbol can add it to the database, so reload the ranking universe
-  // whenever the set of loaded symbols changes.
+  // Reload the ranking universe once symbols are loaded so preset rankings
+  // reflect the current curated peer universe.
   const loadedKey = symbols.filter((s) => dataMap[s]?.processed).join(',');
 
   useEffect(() => {

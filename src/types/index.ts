@@ -372,6 +372,17 @@ export interface StockDataHealth {
 
 export type EdgarCacheStatus = 'cached' | 'not_loaded' | 'unavailable';
 
+export type EdgarServiceStatus = 'live' | 'degraded' | 'idle';
+
+export interface EdgarServiceHealth {
+  status: EdgarServiceStatus;
+  userAgentConfigured: boolean;
+  lastSuccessAt: string | null;
+  lastErrorAt: string | null;
+  lastErrorReason: string | null;
+  consecutiveFailures: number;
+}
+
 export interface OverallStockHealthRow {
   ticker: string;
   companyName: string | null;
@@ -393,12 +404,14 @@ export interface OverallStockHealthRow {
 
 export interface OverallDataHealthResponse {
   generatedAt: string;
+  edgarService: EdgarServiceHealth;
   summary: {
     totalStocks: number;
     avgCoveragePct: number;
     staleStocksCount: number;
     totalMissingMetrics: number;
     edgarCachedCount: number;
+    edgarUnavailableCount: number;
     edgarDiffersCount: number;
   };
   thresholds: {

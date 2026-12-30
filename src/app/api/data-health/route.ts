@@ -1,14 +1,20 @@
 import { NextResponse } from 'next/server';
-import { getAllLatestMetrics } from '@/lib/db';
-import { getCachedEdgarFundamentals } from '@/lib/edgar';
+import { getUniverseMetrics } from '@/lib/market-cache';
+import { getCachedEdgarFundamentals, getEdgarServiceHealth } from '@/lib/edgar';
 import { buildOverallDataHealth } from '@/lib/data-health';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 export async function GET() {
   try {
-    const allMetrics = await getAllLatestMetrics();
-    const report = buildOverallDataHealth(allMetrics, getCachedEdgarFundamentals);
+    const allMetrics = await getUniverseMetrics();
+    const report = buildOverallDataHealth(
+      allMetrics,
+      getCachedEdgarFundamentals,
+      Date.now(),
+      getEdgarServiceHealth()
+    );
     return NextResponse.json(report);
   } catch (err) {
     console.error('Data health error:', err);

@@ -12,15 +12,20 @@ import {
 } from '@/lib/data-health';
 import { GET as fundamentalsRoute } from '@/app/api/stocks/fundamentals/route';
 import { GET as dataHealthRoute } from '@/app/api/data-health/route';
-import * as db from '@/lib/db';
+import { clearMarketCache } from '@/lib/market-cache';
 import * as edgar from '@/lib/edgar';
+import * as yahoo from '@/lib/yahoo';
 import { makeMetrics } from './fixtures';
 
-vi.mock('@/lib/db');
+vi.mock('@/lib/yahoo', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/yahoo')>()),
+  fetchStockMetrics: vi.fn(),
+}));
 vi.mock('@/lib/edgar', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/edgar')>()),
   fetchEdgarFundamentals: vi.fn(),
   getCachedEdgarFundamentals: vi.fn(),
+  getEdgarServiceHealth: vi.fn(),
 }));
 
 const FIXTURE_DIR = path.join(__dirname, 'fixtures', 'edgar');
@@ -32,13 +37,24 @@ const AAPL_EDGAR = parseCompanyFacts(
 );
 
 beforeEach(() => {
-  vi.mocked(db.getLatestMetrics).mockResolvedValue(null);
-  vi.mocked(db.getAllLatestMetrics).mockResolvedValue([]);
+  clearMarketCache();
+  vi.mocked(yahoo.fetchStockMetrics).mockResolvedValue(null);
   vi.mocked(edgar.fetchEdgarFundamentals).mockResolvedValue(null);
   vi.mocked(edgar.getCachedEdgarFundamentals).mockReturnValue(undefined);
+  vi.mocked(edgar.getEdgarServiceHealth).mockReturnValue({
+    status: 'idle',
+    userAgentConfigured: false,
+    lastSuccessAt: null,
+    lastErrorAt: null,
+    lastErrorReason: null,
+    consecutiveFailures: 0,
+  });
 });
 
-afterEach(() => vi.resetAllMocks());
+afterEach(() => {
+  vi.resetAllMocks();
+  clearMarketCache();
+});
 
 describe('verifyAgainstYahoo', () => {
   it('marks values within 5% as match and beyond 5% as differs', () => {
@@ -56,7 +72,7 @@ describe('mergeFundamentals', () => {
     const edgarDebt = AAPL_EDGAR.ttm.totalDebt!.value;
     const edgarFcf = AAPL_EDGAR.ttm.freeCashFlow!.value;
 
-    const yahoo = makeMetrics({
+    const yahooMetrics = makeMetrics({
       Ticker: 'AAPL',
       'Total Cash': edgarCash * 1.02, // within 5% -> match
       'Total Debt': edgarDebt * 1.25, // > 5% -> differs
@@ -67,7 +83,7 @@ describe('mergeFundamentals', () => {
       fetch_timestamp: '2026-12-29T12:00:00.000Z',
     });
 
-    const merged = mergeFundamentals('AAPL', AAPL_EDGAR, yahoo);
+    const merged = mergeFundamentals('AAPL', AAPL_EDGAR, yahooMetrics);
     expect(merged.edgarAvailable).toBe(true);
     expect(merged.cik).toBe('0000320193');
 
@@ -96,7 +112,7 @@ describe('mergeFundamentals', () => {
   });
 
   it('falls back to Yahoo Finance when EDGAR is unavailable and keeps missing values null', () => {
-    const yahoo = makeMetrics({
+    const yahooMetrics = makeMetrics({
       Ticker: 'AAPL',
       'Total Cash': 50e9,
       'Total Debt': 80e9,
@@ -108,7 +124,7 @@ describe('mergeFundamentals', () => {
       fetch_timestamp: '2026-12-29T12:00:00.000Z',
     });
 
-    const merged = mergeFundamentals('AAPL', null, yahoo);
+    const merged = mergeFundamentals('AAPL', null, yahooMetrics);
     expect(merged.edgarAvailable).toBe(false);
     expect(merged.annual).toEqual([]);
 
@@ -145,7 +161,7 @@ describe('Data health computation', () => {
   });
 
   it('computes per-stock coverage, missing, stale, and differs counts', () => {
-    const yahoo = makeMetrics({
+    const yahooMetrics = makeMetrics({
       Ticker: 'AAPL',
       'Current Price': 240,
       'Market Cap': 3.5e12,
@@ -163,8 +179,8 @@ describe('Data health computation', () => {
       fetch_timestamp: '2026-12-20T00:00:00.000Z', // 10 days old -> stale Yahoo
     });
 
-    const merged = mergeFundamentals('AAPL', AAPL_EDGAR, yahoo);
-    const health = buildStockDataHealth(yahoo, merged, NOW);
+    const merged = mergeFundamentals('AAPL', AAPL_EDGAR, yahooMetrics);
+    const health = buildStockDataHealth(yahooMetrics, merged, NOW);
 
     expect(health.total).toBe(28);
     expect(health.available).toBe(28);
@@ -175,7 +191,7 @@ describe('Data health computation', () => {
     expect(health.differsCount).toBe(1); // totalDebt
   });
 
-  it('computes overall data health from stored Yahoo metrics + cached EDGAR without network fetches', () => {
+  it('computes overall data health from cached Yahoo metrics + cached EDGAR without network fetches', () => {
     const freshTs = '2026-12-30T00:00:00.000Z';
     const staleTs = '2026-12-20T00:00:00.000Z';
 
@@ -205,7 +221,9 @@ describe('Data health computation', () => {
 
     expect(report.summary.totalStocks).toBe(2);
     expect(report.summary.edgarCachedCount).toBe(1);
+    expect(report.summary.edgarUnavailableCount).toBe(0);
     expect(report.summary.staleStocksCount).toBe(1);
+    expect(report.edgarService.status).toBe('live');
     expect(report.thresholds).toEqual({
       yahooStaleDays: 3,
       edgarStaleMonths: 15,
@@ -221,6 +239,36 @@ describe('Data health computation', () => {
     expect(oldRow.yahooStale).toBe(true);
     expect(oldRow.total).toBe(19);
   });
+
+  it('surfaces degraded SEC EDGAR status and Yahoo-only fallback clearly', () => {
+    const stocks = [
+      makeMetrics({
+        Ticker: 'AAPL',
+        'Current Price': 240,
+        fetch_timestamp: '2026-12-30T00:00:00.000Z',
+      }),
+    ];
+
+    const report = buildOverallDataHealth(
+      stocks,
+      () => null,
+      NOW,
+      {
+        status: 'degraded',
+        userAgentConfigured: false,
+        lastSuccessAt: null,
+        lastErrorAt: '2026-12-30T11:55:00.000Z',
+        lastErrorReason: 'SEC ticker map HTTP 403',
+        consecutiveFailures: 2,
+      }
+    );
+
+    expect(report.edgarService.status).toBe('degraded');
+    expect(report.edgarService.lastErrorReason).toBe('SEC ticker map HTTP 403');
+    expect(report.summary.edgarUnavailableCount).toBe(1);
+    expect(report.note).toContain('SEC EDGAR is currently degraded');
+    expect(report.note).toContain('Yahoo Finance');
+  });
 });
 
 describe('API routes: /api/stocks/fundamentals and /api/data-health', () => {
@@ -231,9 +279,9 @@ describe('API routes: /api/stocks/fundamentals and /api/data-health', () => {
     expect(res.status).toBe(400);
   });
 
-  it('returns merged EDGAR + Yahoo fundamentals and survives DB or EDGAR failures', async () => {
+  it('returns merged EDGAR + Yahoo fundamentals and survives Yahoo or EDGAR failures', async () => {
     vi.mocked(edgar.fetchEdgarFundamentals).mockResolvedValue(AAPL_EDGAR);
-    vi.mocked(db.getLatestMetrics).mockRejectedValue(new Error('no db'));
+    vi.mocked(yahoo.fetchStockMetrics).mockRejectedValue(new Error('yahoo down'));
 
     const res = await fundamentalsRoute(
       new NextRequest('http://localhost/api/stocks/fundamentals?ticker=aapl')
@@ -244,32 +292,68 @@ describe('API routes: /api/stocks/fundamentals and /api/data-health', () => {
     expect(body.fundamentals.ticker).toBe('AAPL');
     expect(body.fundamentals.annual.length).toBeGreaterThanOrEqual(5);
 
-    // When EDGAR is unavailable, still returns 200 with Yahoo fallback
-    vi.mocked(edgar.fetchEdgarFundamentals).mockResolvedValue(null);
-    vi.mocked(db.getLatestMetrics).mockResolvedValue(
-      makeMetrics({ Ticker: 'AAPL', 'Total Cash': 42e9 })
+    // When EDGAR is unavailable/throws, still returns 200 with Yahoo-only fallback
+    clearMarketCache();
+    vi.mocked(edgar.fetchEdgarFundamentals).mockRejectedValue(new Error('SEC 403'));
+    vi.mocked(yahoo.fetchStockMetrics).mockResolvedValue(
+      makeMetrics({ Ticker: 'SHOP', 'Total Cash': 42e9 })
     );
+    const consoleErr = vi.spyOn(console, 'error').mockImplementation(() => {});
     const fallbackRes = await fundamentalsRoute(
-      new NextRequest('http://localhost/api/stocks/fundamentals?ticker=AAPL')
+      new NextRequest('http://localhost/api/stocks/fundamentals?ticker=SHOP')
     );
+    consoleErr.mockRestore();
+
     expect(fallbackRes.status).toBe(200);
     const fallbackBody = await fallbackRes.json();
     expect(fallbackBody.edgarAvailable).toBe(false);
+    expect(fallbackBody.fundamentals.ticker).toBe('SHOP');
     expect(fallbackBody.fundamentals.ttm.cash.value).toBe(42e9);
     expect(fallbackBody.fundamentals.ttm.cash.source).toBe('Yahoo Finance');
   });
 
   it('returns overall data health from /api/data-health without calling fetchEdgarFundamentals', async () => {
-    vi.mocked(db.getAllLatestMetrics).mockResolvedValue([
-      makeMetrics({ Ticker: 'AAPL', 'Current Price': 200 }),
-    ]);
+    vi.mocked(yahoo.fetchStockMetrics).mockImplementation(async (ticker) =>
+      ticker === 'AAPL' ? makeMetrics({ Ticker: 'AAPL', 'Current Price': 200 }) : null
+    );
     vi.mocked(edgar.getCachedEdgarFundamentals).mockReturnValue(AAPL_EDGAR);
+    vi.mocked(edgar.getEdgarServiceHealth).mockReturnValue({
+      status: 'live',
+      userAgentConfigured: true,
+      lastSuccessAt: '2026-12-30T11:00:00.000Z',
+      lastErrorAt: null,
+      lastErrorReason: null,
+      consecutiveFailures: 0,
+    });
 
     const res = await dataHealthRoute();
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.summary.totalStocks).toBe(1);
     expect(body.summary.edgarCachedCount).toBe(1);
+    expect(body.edgarService.status).toBe('live');
     expect(edgar.fetchEdgarFundamentals).not.toHaveBeenCalled();
+  });
+
+  it('reports degraded EDGAR status on /api/data-health when SEC EDGAR fails', async () => {
+    vi.mocked(yahoo.fetchStockMetrics).mockImplementation(async (ticker) =>
+      ticker === 'AAPL' ? makeMetrics({ Ticker: 'AAPL', 'Current Price': 200 }) : null
+    );
+    vi.mocked(edgar.getCachedEdgarFundamentals).mockReturnValue(null);
+    vi.mocked(edgar.getEdgarServiceHealth).mockReturnValue({
+      status: 'degraded',
+      userAgentConfigured: false,
+      lastSuccessAt: null,
+      lastErrorAt: '2026-12-30T11:00:00.000Z',
+      lastErrorReason: 'SEC ticker map HTTP 403',
+      consecutiveFailures: 1,
+    });
+
+    const res = await dataHealthRoute();
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.edgarService.status).toBe('degraded');
+    expect(body.summary.edgarUnavailableCount).toBe(1);
+    expect(body.note).toContain('degraded');
   });
 });

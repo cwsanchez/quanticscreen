@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CACHE_TAGS,
   clearMarketCache,
-  getCachedEdgarFundamentalsData,
+  getCachedYahooFundamentals,
   getCachedPriceHistory,
   getStockMetrics,
   getUniverseMetrics,
@@ -20,7 +20,7 @@ import {
   UNIVERSE_TICKER_SET,
   UNIVERSE_TICKERS,
 } from '@/lib/tickers';
-import { EdgarClient } from '@/lib/edgar';
+import { fetchYahooFundamentals } from '@/lib/yahoo-fundamentals';
 import { fetchPriceHistory, fetchStockMetrics, isValidTicker } from '@/lib/yahoo';
 import { makeMetrics } from './fixtures';
 
@@ -211,30 +211,28 @@ describe('market-cache universe batching & resilience', () => {
   });
 });
 
-describe('EDGAR service health & graceful degradation', () => {
-  it('transitions EdgarClient health between idle, degraded (on 403/network error), and live', async () => {
-    const mockFetch = vi.fn(async () => new Response('Forbidden', { status: 403 }));
-    const client = new EdgarClient({
-      fetchImpl: mockFetch as unknown as typeof fetch,
-      minIntervalMs: 0,
-      fixtureDir: null,
+vi.mock('@/lib/yahoo-fundamentals', () => ({
+  fetchYahooFundamentals: vi.fn(),
+}));
+
+describe('Yahoo fundamentals cache', () => {
+  it('caches fundamentals for 24h and returns null when Yahoo has none', async () => {
+    const mock = vi.mocked(fetchYahooFundamentals);
+    mock.mockResolvedValue({
+      fetchedAt: '2026-12-30T00:00:00.000Z',
+      annual: [],
+      ttm: null,
+      trailingEps: 1.5,
+      sharesOutstanding: null,
     });
+    expect((await getCachedYahooFundamentals('aapl'))?.trailingEps).toBe(1.5);
+    await getCachedYahooFundamentals('AAPL');
+    expect(mock).toHaveBeenCalledTimes(1);
 
-    expect(client.getHealthStatus().status).toBe('idle');
+    mock.mockResolvedValue(null);
+    expect(await getCachedYahooFundamentals('SPY')).toBeNull();
 
-    // SEC returns 403 -> degrades gracefully to null and marks health degraded
-    expect(await client.fetchFundamentals('AAPL')).toBeNull();
-    const degraded = client.getHealthStatus();
-    expect(degraded.status).toBe('degraded');
-    expect(degraded.consecutiveFailures).toBeGreaterThan(0);
-    expect(degraded.lastErrorReason).toContain('403');
-  });
-
-  it('returns null without throwing when EDGAR fetch fails in getCachedEdgarFundamentalsData', async () => {
-    // Non-existent ticker / fixture dir returns null safely
-    vi.stubEnv('SEC_FIXTURE_DIR', '/tmp/definitely-does-not-exist-edgar-dir');
-    const result = await getCachedEdgarFundamentalsData('ZZZZZZ');
-    vi.unstubAllEnvs();
-    expect(result).toBeNull();
+    mock.mockRejectedValue(new Error('network'));
+    expect(await getCachedYahooFundamentals('MSFT')).toBeNull();
   });
 });

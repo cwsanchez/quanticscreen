@@ -11,11 +11,7 @@ import {
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
-import {
-  EDGAR_STALE_MONTHS,
-  YAHOO_STALE_DAYS,
-} from '@/lib/data-health';
-import { VERIFICATION_TOLERANCE } from '@/lib/fundamentals';
+import { PERIOD_STALE_MONTHS, YAHOO_STALE_DAYS } from '@/lib/data-health';
 import {
   EMPTY,
   formatCurrencyLarge,
@@ -27,7 +23,7 @@ import {
 } from '@/lib/format';
 import type { DataHealthMetric, MetricUnit, StockDataHealth } from '@/types';
 
-type FilterMode = 'all' | 'issues' | 'edgar' | 'yahoo';
+type FilterMode = 'all' | 'issues';
 
 function formatMetricValue(value: number | null, unit: MetricUnit): string {
   if (value === null || !Number.isFinite(value)) return EMPTY;
@@ -112,8 +108,6 @@ export function DataHealthPanel({
     if (filter === 'issues') {
       return m.missing || m.stale || m.verification === 'differs';
     }
-    if (filter === 'edgar') return m.source === 'SEC EDGAR';
-    if (filter === 'yahoo') return m.source === 'Yahoo Finance';
     return true;
   });
 
@@ -130,14 +124,10 @@ export function DataHealthPanel({
           </CardTitle>
           <div className="flex flex-wrap items-center gap-1.5">
             <Badge
-              variant={health.edgarAvailable ? 'success' : 'outline'}
+              variant="secondary"
               className="text-[10px] font-normal"
             >
-              {loading
-                ? 'Loading SEC EDGAR…'
-                : health.edgarAvailable
-                  ? 'SEC EDGAR connected'
-                  : 'SEC EDGAR unavailable'}
+              Source: Yahoo Finance
             </Badge>
             <Badge variant="secondary" className="text-[10px] font-semibold tabular-nums">
               {health.available}/{health.total} metrics available ({coveragePct}%)
@@ -163,13 +153,6 @@ export function DataHealthPanel({
                   {health.staleCount}
                 </strong>
               </span>
-              <span>·</span>
-              <span>
-                Differs from Yahoo:{' '}
-                <strong className={health.differsCount > 0 ? 'text-amber-400' : 'text-foreground'}>
-                  {health.differsCount}
-                </strong>
-              </span>
             </div>
 
             <div className="flex flex-wrap gap-1">
@@ -177,8 +160,6 @@ export function DataHealthPanel({
                 [
                   ['all', `All (${health.total})`],
                   ['issues', `Flags (${issueCount})`],
-                  ['edgar', 'SEC EDGAR'],
-                  ['yahoo', 'Yahoo'],
                 ] as const
               ).map(([mode, label]) => (
                 <button
@@ -240,14 +221,7 @@ export function DataHealthPanel({
                       {formatMetricValue(m.value, m.unit)}
                     </td>
                     <td className="whitespace-nowrap px-3 py-2">
-                      {m.source === 'SEC EDGAR' ? (
-                        <Badge
-                          variant="outline"
-                          className="border-primary/40 bg-primary/10 text-[10px] font-normal text-primary"
-                        >
-                          SEC EDGAR
-                        </Badge>
-                      ) : m.source === 'Yahoo Finance' ? (
+                      {m.source === 'Yahoo Finance' ? (
                         <Badge
                           variant="secondary"
                           className="text-[10px] font-normal"
@@ -277,10 +251,9 @@ export function DataHealthPanel({
         )}
 
         <p className="mt-4 border-t border-border/20 pt-3 text-[11px] text-muted-foreground">
-          Thresholds: SEC EDGAR filings older than {EDGAR_STALE_MONTHS} months and
-          Yahoo Finance snapshots older than {YAHOO_STALE_DAYS} days are flagged stale.
-          Cross-source differences above {Math.round(VERIFICATION_TOLERANCE * 100)}% are
-          flagged against Yahoo Finance.
+          Source: Yahoo Finance. Statement figures whose period ended more than{' '}
+          {PERIOD_STALE_MONTHS} months ago and Yahoo Finance snapshots older than{' '}
+          {YAHOO_STALE_DAYS} days are flagged stale. Missing values show as {EMPTY}.
         </p>
       </CardContent>
     </Card>

@@ -79,12 +79,12 @@ function buildChartSeries(fundamentals: StockFundamentals): {
 
   const ttm = fundamentals.ttm;
 
-  // Include a TTM bar for flow charts only if EDGAR TTM is strictly newer than the last fiscal year.
+  // Include a TTM bar for flow charts only if Yahoo's TTM is strictly newer than the last fiscal year.
   const flowTtmDates = [
-    ttm.revenue.source === 'SEC EDGAR' ? ttm.revenue.asOf : null,
-    ttm.netIncome.source === 'SEC EDGAR' ? ttm.netIncome.asOf : null,
-    ttm.dilutedEps.source === 'SEC EDGAR' ? ttm.dilutedEps.asOf : null,
-    ttm.operatingCashFlow.source === 'SEC EDGAR'
+    ttm.revenue.source === 'Yahoo Finance' ? ttm.revenue.asOf : null,
+    ttm.netIncome.source === 'Yahoo Finance' ? ttm.netIncome.asOf : null,
+    ttm.dilutedEps.source === 'Yahoo Finance' ? ttm.dilutedEps.asOf : null,
+    ttm.operatingCashFlow.source === 'Yahoo Finance'
       ? ttm.operatingCashFlow.asOf
       : null,
   ].filter((d): d is string => Boolean(d));
@@ -108,30 +108,30 @@ function buildChartSeries(fundamentals: StockFundamentals): {
         ttm.operatingCashFlow.filed ??
         null,
       isTtm: true,
-      revenue: ttm.revenue.source === 'SEC EDGAR' ? ttm.revenue.value : null,
+      revenue: ttm.revenue.source === 'Yahoo Finance' ? ttm.revenue.value : null,
       netIncome:
-        ttm.netIncome.source === 'SEC EDGAR' ? ttm.netIncome.value : null,
+        ttm.netIncome.source === 'Yahoo Finance' ? ttm.netIncome.value : null,
       dilutedEps:
-        ttm.dilutedEps.source === 'SEC EDGAR' ? ttm.dilutedEps.value : null,
+        ttm.dilutedEps.source === 'Yahoo Finance' ? ttm.dilutedEps.value : null,
       operatingCashFlow:
-        ttm.operatingCashFlow.source === 'SEC EDGAR'
+        ttm.operatingCashFlow.source === 'Yahoo Finance'
           ? ttm.operatingCashFlow.value
           : null,
       freeCashFlow:
-        ttm.freeCashFlow.source === 'SEC EDGAR' ? ttm.freeCashFlow.value : null,
+        ttm.freeCashFlow.source === 'Yahoo Finance' ? ttm.freeCashFlow.value : null,
       stockholdersEquity: null,
       totalDebt: null,
       cash: null,
     });
   }
 
-  // Balance sheet instant series: append "Latest" if the latest 10-Q balance sheet is newer than the last FY.
+  // Balance sheet series: append "Latest" if the latest balance-sheet values are newer than the last FY.
   const balanceDates = [
-    ttm.stockholdersEquity.source === 'SEC EDGAR'
+    ttm.stockholdersEquity.source === 'Yahoo Finance'
       ? ttm.stockholdersEquity.asOf
       : null,
-    ttm.totalDebt.source === 'SEC EDGAR' ? ttm.totalDebt.asOf : null,
-    ttm.cash.source === 'SEC EDGAR' ? ttm.cash.asOf : null,
+    ttm.totalDebt.source === 'Yahoo Finance' ? ttm.totalDebt.asOf : null,
+    ttm.cash.source === 'Yahoo Finance' ? ttm.cash.asOf : null,
   ].filter((d): d is string => Boolean(d));
   const latestBalanceEnd =
     balanceDates.length > 0
@@ -159,12 +159,12 @@ function buildChartSeries(fundamentals: StockFundamentals): {
       operatingCashFlow: null,
       freeCashFlow: null,
       stockholdersEquity:
-        ttm.stockholdersEquity.source === 'SEC EDGAR'
+        ttm.stockholdersEquity.source === 'Yahoo Finance'
           ? ttm.stockholdersEquity.value
           : null,
       totalDebt:
-        ttm.totalDebt.source === 'SEC EDGAR' ? ttm.totalDebt.value : null,
-      cash: ttm.cash.source === 'SEC EDGAR' ? ttm.cash.value : null,
+        ttm.totalDebt.source === 'Yahoo Finance' ? ttm.totalDebt.value : null,
+      cash: ttm.cash.source === 'Yahoo Finance' ? ttm.cash.value : null,
     });
   }
 
@@ -317,7 +317,6 @@ export function FundamentalsCharts({
 
   if (
     !fundamentals ||
-    !fundamentals.edgarAvailable ||
     fundamentals.annual.length === 0
   ) {
     return (
@@ -330,12 +329,12 @@ export function FundamentalsCharts({
         <CardContent>
           <div className="rounded-lg border border-dashed border-border/50 bg-background/20 px-4 py-8 text-center">
             <p className="text-xs font-medium text-foreground">
-              SEC EDGAR filing history is unavailable for this ticker
+              Yahoo Finance has no annual fundamentals for this ticker
             </p>
             <p className="mt-1 text-xs text-muted-foreground">
-              Historical 10-K/10-Q fundamentals require US-GAAP XBRL filings on SEC EDGAR
-              (not reported for ETFs, indices, or some foreign issuers, or SEC may be
-              temporarily unreachable).
+              Annual statements aren&apos;t reported for ETFs, indices, or some
+              foreign issuers. Missing values show as &quot;—&quot;.
+
             </p>
           </div>
         </CardContent>
@@ -357,9 +356,7 @@ export function FundamentalsCharts({
     hasAnyValue(balancePoints, 'totalDebt') ||
     hasAnyValue(balancePoints, 'cash');
 
-  const sourceLabel = hasInterimTtm
-    ? 'Source: SEC EDGAR 10-K & 10-Q filings'
-    : 'Source: SEC EDGAR 10-K filings';
+  const sourceLabel = 'Source: Yahoo Finance';
 
   return (
     <Card className="border-border/30 bg-card/30">
@@ -369,14 +366,6 @@ export function FundamentalsCharts({
             <FileSpreadsheet className="h-4 w-4 text-primary" /> 5-Year Fundamentals
           </CardTitle>
           <div className="flex flex-wrap items-center gap-1.5">
-            {fundamentals.cik && (
-              <Badge
-                variant="outline"
-                className="text-[10px] font-normal text-muted-foreground"
-              >
-                CIK {fundamentals.cik}
-              </Badge>
-            )}
             <Badge
               variant="secondary"
               className="text-[10px] font-normal text-muted-foreground"
@@ -386,8 +375,8 @@ export function FundamentalsCharts({
           </div>
         </div>
         <p className="text-xs text-muted-foreground">
-          Annual fiscal-year figures from SEC XBRL filings
-          {hasInterimTtm ? ', plus trailing twelve months (TTM) from recent 10-Qs.' : '.'}
+          Annual fiscal-year figures from Yahoo Finance
+          {hasInterimTtm ? ', plus trailing twelve months (TTM).' : '.'}
         </p>
       </CardHeader>
       <CardContent className="space-y-4">

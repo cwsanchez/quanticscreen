@@ -12,6 +12,7 @@ import {
   Scale,
   ShieldCheck,
   Newspaper,
+  Trophy,
 } from 'lucide-react';
 import { useState } from 'react';
 import { GlobalSearch } from '@/components/GlobalSearch';
@@ -21,6 +22,7 @@ const navItems = [
   { href: '/digest', label: 'Digest', icon: Newspaper, exact: false },
   { href: '/compare', label: 'Compare', icon: Scale, exact: false },
   { href: '/screener', label: 'Screener', icon: BarChart3, exact: false },
+  { href: '/scorecard', label: 'Scorecard', icon: Trophy, exact: false },
   { href: '/builder', label: 'Builder', icon: Sliders, exact: false },
   { href: '/data-health', label: 'Data Health', icon: ShieldCheck, exact: false },
 ];
@@ -55,7 +57,7 @@ export function Navbar() {
                   key={item.href}
                   href={item.href}
                   className={cn(
-                    'flex items-center gap-1.5 rounded-md px-3 py-2 text-sm font-medium transition-colors',
+                    'flex items-center gap-1.5 rounded-md px-2.5 lg:px-3 py-2 text-sm font-medium transition-colors',
                     isActive
                       ? 'bg-primary/10 text-primary'
                       : 'text-muted-foreground hover:bg-accent hover:text-foreground'

@@ -25,6 +25,7 @@ import { DataFreshness } from '@/components/DataFreshness';
 import { DataHealthPanel } from '@/components/DataHealthPanel';
 import { FactorPanel } from '@/components/FactorPanel';
 import { FundamentalsCharts } from '@/components/FundamentalsCharts';
+import { ThesisCard } from '@/components/ThesisCard';
 import { PinButton } from '@/components/WatchlistSidebar';
 import { buildStockDataHealth } from '@/lib/data-health';
 import type {
@@ -511,6 +512,8 @@ export default function StockDetail({ symbol, onBack }: StockDetailProps) {
                 </CardContent>
               </Card>
 
+              <ThesisCard symbol={m.Ticker} currentPrice={price} />
+
               <FactorPanel factors={data.factors} metrics={m} />
 
               <FundamentalsCharts
@@ -684,8 +687,7 @@ export default function StockDetail({ symbol, onBack }: StockDetailProps) {
             <CardContent className="p-4">
               <PinButton symbol={m.Ticker} size="sm" />
               <p className="text-[10px] text-muted-foreground mt-2">
-                {/* guest pinning works via localStorage */}
-                Pin to track in your watchlist
+                Pin to track in your watchlist &amp; daily digest
               </p>
             </CardContent>
           </Card>

@@ -18,7 +18,10 @@ QuanticScreen is a personal stock research dashboard that combines Yahoo Finance
 - **Global Search** — Persistent search bar in the top navbar (next to the logo) works on every page, with type-ahead dropdown and Enter-to-jump support
 - **Dashboard** — Hero search, pinned watchlist sidebar, and direct jump-off CTAs to every other surface
 - **Stock Comparison** — Line up 2 – 4 stocks side by side with price, 52-week range, primary metrics (with revenue/earnings growth), analyst summary, factor scores, and preset rankings
-- **Personal Watchlist** — Sidebar showing your pinned stocks with latest prices, sparklines, and one-click access to full reports (saved in localStorage — works instantly, no account needed)
+- **Personal Watchlist** — Sidebar showing your pinned stocks with latest prices, sparklines, and one-click access to full reports (saved in browser `localStorage` under `quanticscreen.v1`, with one-time migration from legacy `qs_local_watchlist` pins)
+- **Thesis Notes** — Per-stock investment thesis card on every `/ticker/[symbol]` page with thesis text, target / fair-value price (with live price vs. target comparison), conviction level (`low` / `medium` / `high`), tags, and created/updated timestamps — stored in your browser
+- **Daily Digest & Local Score Snapshots** — `/digest` page comparing live M2 factor scores and prices against your browser's last previous-day snapshot (captured at most once per calendar day, bounded to 60 days): biggest score changes, new 52-week highs/lows, big price moves, thesis vs. target & crossings, upcoming Yahoo Finance earnings (via a read-only proxy), and stale/missing data flags across watchlist ∪ thesis stocks
+- **JSON Backup & Restore** — Export and import your browser-stored watchlist, thesis notes, and daily snapshots as a validated `.json` file (with Replace or Merge confirmation) right from the Daily Digest page
 - **Professional Stock Detail** — Sticky header with latest price, interactive chart with 8 range selectors (1D / 1W / 1M / 3M / 6M / 1Y / 5Y / Max), key-stats bar, two-column layout with factor scores, 5-year SEC EDGAR fundamental charts, ratios, growth metrics, flags, rankings, and a per-stock Data Health panel
 - **SEC EDGAR Fundamentals & 5-Year Charts** — Free XBRL company facts from SEC EDGAR (10-K/10-Q filings) for Revenue, Net Income, Diluted EPS, Cash Flow (OCF & FCF), Equity, Debt, Cash, and derived ratios, plotted across 5 fiscal years plus TTM with graceful Yahoo Finance fallbacks
 - **Data Health Monitoring** — Per-stock metric provenance (SEC EDGAR vs Yahoo Finance), as-of dates, staleness and cross-source verification flags, plus an overall `/data-health` overview across all stored stocks
@@ -169,6 +172,15 @@ No manual seeding is required. The database grows naturally over time.
 - If Yahoo Finance fails, the last stored metrics are shown with a warning.
 - One year of daily prices is cached for 24 hours. Intraday, 5Y, and Max charts are always fetched live.
 
+### Browser Storage (Notes, Watchlist & Snapshots)
+
+Your personal watchlist, per-stock thesis notes, and daily score snapshots live entirely in the browser under a single versioned `localStorage` key (`quanticscreen.v1`) — no database or account is used for M4 data:
+
+- **One-time migration** — Existing pins stored under the legacy `qs_local_watchlist` key are automatically migrated into `quanticscreen.v1` once.
+- **Daily score snapshots** — Visiting `/digest` (or `/screener`) records a snapshot of all stored stocks' current prices, 52-week ranges, and M2 factor scores at most once per calendar day, keeping up to 60 days of history.
+- **Client-side Daily Digest** — `/digest` compares live current scores against the most recent previous-day local snapshot (ignoring today's snapshot). Upcoming earnings are fetched on demand from Yahoo Finance via a read-only `GET /api/earnings` proxy.
+- **Export & Import** — Use the **My Data** card on `/digest` to download a `.json` backup or restore/merge a validated backup file into another browser.
+
 ### SEC EDGAR fundamentals & Data Health
 
 - **Source & endpoints** — Uses SEC's free public ticker map (`sec.gov/files/company_tickers.json`) and XBRL company facts (`data.sec.gov/api/xbrl/companyfacts/CIK##########.json`), requiring no API key.
@@ -230,9 +242,11 @@ src/
 │   ├── ticker/[symbol]/       # Stock detail page
 │   ├── builder/page.tsx       # Custom logic builder
 │   ├── data-health/page.tsx   # Overall data-health dashboard
+│   ├── digest/page.tsx        # Client-computed Daily Digest + JSON backup/restore
 │   └── api/
 │       ├── cron/              # Background population + refresh (Vercel Cron)
 │       ├── data-health/       # Overall data-health overview
+│       ├── earnings/          # Read-only Yahoo Finance upcoming earnings proxy
 │       └── stocks/
 │           ├── search/        # Yahoo Finance search
 │           ├── fetch/         # Fetch & score single stock (auto-inserts, marks recently viewed)
@@ -242,7 +256,9 @@ src/
 ├── components/
 │   ├── Navbar.tsx             # Navigation bar
 │   ├── GlobalSearch.tsx       # Type-ahead ticker search
-│   ├── WatchlistSidebar.tsx   # Pinned stocks sidebar + PinButton (localStorage)
+│   ├── WatchlistSidebar.tsx   # Pinned stocks sidebar + PinButton (browser localStorage)
+│   ├── ThesisCard.tsx         # Per-stock thesis note editor/viewer (browser localStorage)
+│   ├── DataBackupCard.tsx     # JSON export & validated import (Replace / Merge)
 │   ├── StockDetail.tsx        # Stock detail component
 │   ├── FactorPanel.tsx        # Factor scores with "why this score" breakdown
 │   ├── FundamentalsCharts.tsx # 5-year SEC EDGAR Recharts fundamental charts
@@ -263,7 +279,14 @@ src/
 │   ├── screener.ts            # Screener dataset and minimum-score filters
 │   ├── market.ts              # Last US market close
 │   ├── format.ts              # Number/date formatting ("—" for missing values)
-│   ├── useLocalStorageList.ts # Shared localStorage list hook
+│   ├── local-store.ts         # Versioned localStorage store (quanticscreen.v1), migration, snapshots, JSON export/import
+│   ├── useLocalStore.ts       # SSR-safe React subscription hook for quanticscreen.v1
+│   ├── useWatchlist.ts        # Watchlist hook backed by quanticscreen.v1
+│   ├── snapshots.ts           # Daily M2 score snapshots & previous-day diffing
+│   ├── digest.ts              # Deterministic Daily Digest engine
+│   ├── earnings.ts            # Cached, timeout-bounded Yahoo Finance earnings fetcher
+│   ├── validation.ts          # Input validation for tickers, thesis notes, and dates
+│   ├── useLocalStorageList.ts # Shared localStorage list hook (Compare page)
 │   ├── tickers.ts             # Default + prioritized ticker lists
 │   └── utils.ts               # Utility functions, CSV export
 ├── types/index.ts              # TypeScript interfaces

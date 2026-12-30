@@ -6,10 +6,8 @@ import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Pin, X, ChevronDown, ChevronUp, Loader2, Star } from 'lucide-react';
 import { EMPTY, formatMoney } from '@/lib/format';
-import { useLocalStorageList } from '@/lib/useLocalStorageList';
+import { useWatchlist } from '@/lib/useWatchlist';
 import type { PriceHistoryPoint, StockFetchResponse } from '@/types';
-
-const LOCAL_PINS_KEY = 'qs_local_watchlist';
 
 interface WatchlistStockData {
   symbol: string;
@@ -93,12 +91,11 @@ export function WatchlistSidebar({
   selectedSymbol?: string;
 }) {
   const router = useRouter();
-  const [pins, setPins] = useLocalStorageList(LOCAL_PINS_KEY);
+  const { tickers: pins, loading, removeTicker } = useWatchlist();
   const [stockData, setStockData] = useState<Record<string, WatchlistStockData>>({});
   const [failed, setFailed] = useState<Record<string, boolean>>({});
   const [collapsed, setCollapsed] = useState(false);
 
-  const loading = pins === null;
   const symbols = pins ?? [];
 
   useEffect(() => {
@@ -136,7 +133,7 @@ export function WatchlistSidebar({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [symbols.join(',')]);
 
-  const handleRemove = (symbol: string) => setPins(symbols.filter((s) => s !== symbol));
+  const handleRemove = (symbol: string) => removeTicker(symbol);
 
   const handleClick = (symbol: string) => {
     if (onSelectStock) onSelectStock(symbol);
@@ -154,7 +151,7 @@ export function WatchlistSidebar({
           Pin stocks to build your watchlist
         </p>
         <p className="text-[10px] text-muted-foreground/60 text-center">
-          Pins are saved in your browser
+          Saved in your browser · Used by Daily Digest
         </p>
       </div>
     );
@@ -249,6 +246,11 @@ export function WatchlistSidebar({
           )}
         </div>
       )}
+      {!collapsed && !loading && (
+        <p className="mt-2 text-[10px] text-muted-foreground/60 text-center">
+          Saved in your browser · Used by Daily Digest
+        </p>
+      )}
     </div>
   );
 }
@@ -260,13 +262,13 @@ export function PinButton({
   symbol: string;
   size?: 'sm' | 'icon';
 }) {
-  const [pins, setPins] = useLocalStorageList(LOCAL_PINS_KEY);
-  const loading = pins === null;
-  const isPinned = pins?.includes(symbol) ?? false;
+  const { tickers: pins, loading, toggleTicker } = useWatchlist();
+  const normalized = symbol.trim().toUpperCase();
+  const isPinned = pins?.includes(normalized) ?? false;
 
   const toggle = () => {
-    if (!pins) return;
-    setPins(isPinned ? pins.filter((s) => s !== symbol) : [...pins, symbol]);
+    if (loading) return;
+    toggleTicker(normalized);
   };
 
   if (size === 'icon') {

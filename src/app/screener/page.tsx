@@ -56,6 +56,8 @@ import {
   formatRelativeTime,
 } from '@/lib/format';
 import { toCsv } from '@/lib/utils';
+import { getLocalCalendarDate, recordDailySnapshot } from '@/lib/local-store';
+import { buildSnapshotsFromScreenerResults } from '@/lib/snapshots';
 import type { ScreenerResult } from '@/types';
 
 const columnHelper = createColumnHelper<ScreenerResult>();
@@ -135,7 +137,13 @@ export default function ScreenerPage() {
   useEffect(() => {
     let cancelled = false;
     fetchScreener(requestKey, preset).then((res) => {
-      if (!cancelled) setResponse(res);
+      if (!cancelled) {
+        setResponse(res);
+        if (!res.error && res.results.length > 0) {
+          const today = getLocalCalendarDate();
+          recordDailySnapshot(buildSnapshotsFromScreenerResults(res.results, today), today);
+        }
+      }
     });
     return () => {
       cancelled = true;

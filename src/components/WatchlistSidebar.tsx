@@ -108,7 +108,7 @@ export function WatchlistSidebar({
         if (cancelled) return;
         if (stockData[sym]) continue;
         try {
-          const res = await fetch(`/api/stocks/fetch?ticker=${encodeURIComponent(sym)}`);
+          const res = await fetch(`/api/stocks/fetch?ticker=${encodeURIComponent(sym)}&factors=false`);
           if (!res.ok) throw new Error(`fetch ${res.status}`);
           const { processed, history } = (await res.json()) as StockFetchResponse;
           const m = processed.metrics;

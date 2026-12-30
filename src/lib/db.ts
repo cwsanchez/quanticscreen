@@ -88,6 +88,7 @@ function rowToMetrics(row: Record<string, unknown>, stock?: Record<string, unkno
     'Company Name': toText(stock?.company_name),
     Industry: toText(stock?.industry),
     Sector: toText(stock?.sector),
+    quoteType: toText(stock?.quote_type) ?? undefined,
     'P/E': v('pe'),
     ROE: v('roe'),
     'D/E': v('de'),

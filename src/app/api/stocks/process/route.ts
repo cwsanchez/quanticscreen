@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAllLatestMetrics, getUniqueSectors } from '@/lib/db';
 import { processStock, PRESETS, DEFAULT_WEIGHTS, DEFAULT_METRICS } from '@/lib/processor';
-import type { LogicConfig, ProcessedResult, ScoringWeights } from '@/types';
+import { buildPeers, scoreFactors } from '@/lib/factors';
+import type { LogicConfig, ProcessedResult, ScoringWeights, ScreenerResult } from '@/types';
 
 export const dynamic = 'force-dynamic';
 
@@ -12,9 +13,11 @@ export async function GET(request: NextRequest) {
     const allMetrics = await getAllLatestMetrics();
     const logic: LogicConfig = PRESETS[preset] ?? PRESETS.Overall;
 
-    const results: ProcessedResult[] = allMetrics.map((m) =>
-      processStock(m, DEFAULT_WEIGHTS, DEFAULT_METRICS, logic)
-    );
+    const peers = buildPeers(allMetrics);
+    const results: ScreenerResult[] = allMetrics.map((m) => ({
+      ...processStock(m, DEFAULT_WEIGHTS, DEFAULT_METRICS, logic),
+      factors: scoreFactors(m, peers).summary,
+    }));
 
     results.sort((a, b) => b.final_score - a.final_score);
 

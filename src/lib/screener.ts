@@ -1,5 +1,5 @@
 import { getNullableNumber } from '@/lib/processor';
-import type { ProcessedResult } from '@/types';
+import type { FactorKey, FactorSummary, ProcessedResult } from '@/types';
 
 export const DATASETS = [
   'All',
@@ -38,4 +38,21 @@ export function matchesDataset(result: ProcessedResult, dataset: Dataset, sector
     case 'Sector':
       return !sector || metrics.Sector === sector;
   }
+}
+
+export type ScoreKey = 'composite' | FactorKey;
+
+export type MinScores = Partial<Record<ScoreKey, number>>;
+
+export function getScore(factors: FactorSummary, key: ScoreKey): number | null {
+  return key === 'composite' ? factors.composite : factors.scores[key];
+}
+
+/** Whether every minimum is met. A missing score never meets one. */
+export function meetsMinScores(factors: FactorSummary, minimums: MinScores): boolean {
+  return (Object.keys(minimums) as ScoreKey[]).every((key) => {
+    const minimum = minimums[key];
+    const score = getScore(factors, key);
+    return minimum === undefined || (score !== null && score >= minimum);
+  });
 }

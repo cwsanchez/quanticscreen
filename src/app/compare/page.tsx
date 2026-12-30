@@ -11,17 +11,26 @@ import {
   Zap,
   BarChart3,
   AlertCircle,
+  HeartPulse,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import { EMPTY, formatLarge, formatMoney, formatNumber, formatPercent } from '@/lib/format';
+import { FACTOR_KEYS, FACTORS } from '@/lib/factors';
 import { computeRankings, getRankingCategories, RANKING_PRESETS } from '@/lib/rankings';
 import { useLocalStorageList } from '@/lib/useLocalStorageList';
 import { DataFreshness } from '@/components/DataFreshness';
 import { GlobalSearch } from '@/components/GlobalSearch';
-import type { ProcessedResult, Rankings, StockFetchResponse, StockMetrics } from '@/types';
+import type {
+  FactorKey,
+  FactorSummary,
+  ProcessedResult,
+  Rankings,
+  StockFetchResponse,
+  StockMetrics,
+} from '@/types';
 
 // --------------------------------------------------------------------------------------------
 // Data types + persistence
@@ -30,12 +39,21 @@ import type { ProcessedResult, Rankings, StockFetchResponse, StockMetrics } from
 /** A finished load. Symbols without an entry are still loading. */
 interface CompareData {
   processed: ProcessedResult | null;
+  factors: FactorSummary | null;
   stale: boolean;
   error: string | null;
 }
 
 const MAX_COMPARE = 4;
 const STORAGE_KEY = 'qs_compare_symbols';
+
+const FACTOR_ICONS: Record<FactorKey, React.ElementType> = {
+  value: Target,
+  growth: Zap,
+  quality: Shield,
+  momentum: TrendingUp,
+  health: HeartPulse,
+};
 
 // --------------------------------------------------------------------------------------------
 // Metric row definitions
@@ -112,12 +130,12 @@ async function fetchCompareData(symbol: string): Promise<CompareData> {
     const res = await fetch(`/api/stocks/fetch?ticker=${encodeURIComponent(symbol)}`);
     const body = await res.json().catch(() => null);
     if (!res.ok || !body) {
-      return { processed: null, stale: false, error: body?.error ?? `Failed to load ${symbol}` };
+      return { processed: null, factors: null, stale: false, error: body?.error ?? `Failed to load ${symbol}` };
     }
-    const { processed, stale } = body as StockFetchResponse;
-    return { processed, stale, error: null };
+    const { processed, factors, stale } = body as StockFetchResponse;
+    return { processed, factors: factors?.summary ?? null, stale, error: null };
   } catch {
-    return { processed: null, stale: false, error: `Network error loading ${symbol}` };
+    return { processed: null, factors: null, stale: false, error: `Network error loading ${symbol}` };
   }
 }
 
@@ -153,18 +171,18 @@ function FactorScoreTile({
   label,
   score,
   icon: Icon,
-  overall,
+  composite,
 }: {
   label: string;
-  score: number;
+  score: number | null;
   icon: React.ElementType;
-  overall?: boolean;
+  composite?: boolean;
 }) {
-  const bg = overall
+  const bg = composite
     ? 'border-primary/30 bg-primary/5 text-primary'
-    : score >= 20
+    : score !== null && score >= 70
       ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400'
-      : score >= 10
+      : score !== null && score >= 40
         ? 'border-amber-500/30 bg-amber-500/10 text-amber-400'
         : 'border-border/30 bg-muted/30 text-muted-foreground';
   return (
@@ -174,7 +192,7 @@ function FactorScoreTile({
         {label}
       </div>
       <span className="text-sm font-bold tabular-nums">
-        {overall ? score.toFixed(1) : `+${score}`}
+        {formatNumber(score, 1)}
       </span>
     </div>
   );
@@ -582,13 +600,17 @@ export default function ComparePage() {
       <Card className="border-border/30 bg-card/30">
         <CardHeader className="pb-2">
           <CardTitle className="text-sm">Factor Scores</CardTitle>
+          <p className="text-xs text-muted-foreground">
+            0–100 percentiles within each stock&apos;s own sector, so scores from different sectors
+            show standing among peers rather than a direct comparison.
+          </p>
         </CardHeader>
         <CardContent className={`grid gap-3 ${gridColsClass}`}>
           {symbols.map((sym) => {
             const d = dataMap[sym];
             if (!d) return <Skeleton key={sym} className="h-40 w-full" />;
-            const p = d.processed;
-            if (!p)
+            const { processed, factors } = d;
+            if (!processed)
               return (
                 <p key={sym} className="text-xs text-muted-foreground">
                   —
@@ -603,31 +625,19 @@ export default function ComparePage() {
                   {sym}
                 </p>
                 <FactorScoreTile
-                  label="Overall"
-                  score={p.final_score}
+                  label="Composite"
+                  score={factors?.composite ?? null}
                   icon={BarChart3}
-                  overall
+                  composite
                 />
-                <FactorScoreTile
-                  label="Value"
-                  score={p.factor_boosts.value}
-                  icon={Target}
-                />
-                <FactorScoreTile
-                  label="Growth"
-                  score={p.factor_boosts.growth}
-                  icon={Zap}
-                />
-                <FactorScoreTile
-                  label="Momentum"
-                  score={p.factor_boosts.momentum}
-                  icon={TrendingUp}
-                />
-                <FactorScoreTile
-                  label="Quality"
-                  score={p.factor_boosts.quality}
-                  icon={Shield}
-                />
+                {FACTOR_KEYS.map((key) => (
+                  <FactorScoreTile
+                    key={key}
+                    label={FACTORS[key].label}
+                    score={factors?.scores[key] ?? null}
+                    icon={FACTOR_ICONS[key]}
+                  />
+                ))}
               </div>
             );
           })}

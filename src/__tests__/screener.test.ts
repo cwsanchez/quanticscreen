@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { processStock } from '@/lib/processor';
-import { DATASETS, matchesDataset } from '@/lib/screener';
-import type { StockMetrics } from '@/types';
+import { DATASETS, matchesDataset, meetsMinScores } from '@/lib/screener';
+import type { FactorSummary, StockMetrics } from '@/types';
 import { makeMetrics } from './fixtures';
 
 const result = (overrides: Partial<StockMetrics> = {}) => processStock(makeMetrics(overrides));
@@ -33,5 +33,27 @@ describe('matchesDataset', () => {
     expect(matchesDataset(tech, 'Sector', 'Technology')).toBe(true);
     expect(matchesDataset(tech, 'Sector', 'Energy')).toBe(false);
     expect(matchesDataset(tech, 'Sector', '')).toBe(true);
+  });
+});
+
+describe('meetsMinScores', () => {
+  const factors: FactorSummary = {
+    scores: { value: 80, growth: 40, quality: null, momentum: 60, health: 50 },
+    composite: 57.5,
+    coverage: { available: 4, total: 5 },
+  };
+
+  it('requires every minimum, inclusively', () => {
+    expect(meetsMinScores(factors, { composite: 57.5, value: 80 })).toBe(true);
+    expect(meetsMinScores(factors, { composite: 50, growth: 41 })).toBe(false);
+  });
+
+  it('never matches a missing score, even with a minimum of 0', () => {
+    expect(meetsMinScores(factors, { quality: 0 })).toBe(false);
+  });
+
+  it('ignores minimums that are not set', () => {
+    expect(meetsMinScores(factors, {})).toBe(true);
+    expect(meetsMinScores(factors, { quality: undefined })).toBe(true);
   });
 });

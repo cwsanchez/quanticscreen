@@ -4,13 +4,9 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   TrendingUp,
   TrendingDown,
-  Shield,
-  Zap,
-  Target,
   RefreshCw,
   Loader2,
   AlertTriangle,
-  Activity,
   BarChart3,
   ArrowUpRight,
   ArrowDownRight,
@@ -24,6 +20,7 @@ import { NEGATIVE_FLAGS } from '@/lib/processor';
 import { computeRankings, getRankingCategories, RANKING_PRESETS } from '@/lib/rankings';
 import { EMPTY, formatLarge, formatMoney, formatNumber, formatPercent } from '@/lib/format';
 import { DataFreshness } from '@/components/DataFreshness';
+import { FactorPanel } from '@/components/FactorPanel';
 import { PinButton } from '@/components/WatchlistSidebar';
 import type { ProcessedResult, PriceHistoryPoint, Rankings, StockFetchResponse } from '@/types';
 import { toast } from 'sonner';
@@ -143,20 +140,6 @@ function StatCard({ label, value, sub }: { label: string; value: string; sub?: s
       <p className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">{label}</p>
       <p className="mt-1 text-sm font-bold tabular-nums text-foreground">{value}</p>
       {sub && <p className="text-[10px] text-muted-foreground">{sub}</p>}
-    </div>
-  );
-}
-
-function ScoreBadge({ label, score, icon: Icon }: { label: string; score: number; icon: React.ElementType }) {
-  const bg = score >= 20 ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
-    : score >= 10 ? 'bg-amber-500/10 border-amber-500/30 text-amber-400'
-    : 'bg-muted/50 border-border/30 text-muted-foreground';
-
-  return (
-    <div className={`flex flex-col items-center rounded-xl border p-4 ${bg}`}>
-      <Icon className="h-6 w-6 mb-1" />
-      <span className="text-2xl font-bold tabular-nums">+{score}</span>
-      <span className="text-xs font-medium mt-1">{label}</span>
     </div>
   );
 }
@@ -415,7 +398,7 @@ export default function StockDetail({ symbol, onBack }: StockDetailProps) {
       {/* Two-Column Layout */}
       <div className="grid gap-6 lg:grid-cols-[1fr_320px]">
         {/* Left Column - Tabs */}
-        <div>
+        <div className="min-w-0">
           <Tabs defaultValue="overview" className="w-full">
             <TabsList className="w-full justify-start flex-wrap h-auto gap-1 bg-transparent p-0 border-b border-border/30 rounded-none">
               <TabsTrigger value="overview" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent">Overview</TabsTrigger>
@@ -476,22 +459,7 @@ export default function StockDetail({ symbol, onBack }: StockDetailProps) {
                 </CardContent>
               </Card>
 
-              <div>
-                <h3 className="text-sm font-semibold mb-3 flex items-center gap-2">
-                  <Activity className="h-4 w-4 text-primary" /> Factor Scores
-                </h3>
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-                  <div className="flex flex-col items-center rounded-xl border border-primary/30 bg-primary/5 p-4">
-                    <BarChart3 className="h-6 w-6 text-primary mb-1" />
-                    <span className="text-2xl font-bold tabular-nums text-primary">{processed.final_score.toFixed(1)}</span>
-                    <span className="text-xs font-medium mt-1">Overall</span>
-                  </div>
-                  <ScoreBadge label="Value" score={processed.factor_boosts.value} icon={Target} />
-                  <ScoreBadge label="Growth" score={processed.factor_boosts.growth} icon={Zap} />
-                  <ScoreBadge label="Momentum" score={processed.factor_boosts.momentum} icon={TrendingUp} />
-                  <ScoreBadge label="Quality" score={processed.factor_boosts.quality} icon={Shield} />
-                </div>
-              </div>
+              <FactorPanel factors={data.factors} metrics={m} />
             </TabsContent>
 
             {/* Ratios Tab */}
@@ -671,17 +639,17 @@ export default function StockDetail({ symbol, onBack }: StockDetailProps) {
             </CardContent>
           </Card>
 
-          {/* Score Summary */}
+          {/* Preset score: threshold-based, separate from the sector-relative factor scores */}
           <Card className="border-border/30 bg-card/30">
             <CardHeader className="pb-2">
               <CardTitle className="text-sm flex items-center gap-2">
-                <BarChart3 className="h-4 w-4 text-primary" /> Score Summary
+                <BarChart3 className="h-4 w-4 text-primary" /> Overall Preset Score
               </CardTitle>
             </CardHeader>
             <CardContent>
               <div className="space-y-2">
                 <div className="flex justify-between text-xs">
-                  <span className="text-muted-foreground">Data Coverage</span>
+                  <span className="text-muted-foreground">Metrics Used</span>
                   <span className="font-medium tabular-nums">
                     {processed.data_coverage.available}/{processed.data_coverage.total} metrics
                   </span>
@@ -691,15 +659,19 @@ export default function StockDetail({ symbol, onBack }: StockDetailProps) {
                   <span className="font-medium tabular-nums">{processed.base_score.toFixed(1)}</span>
                 </div>
                 <div className="flex justify-between text-xs">
-                  <span className="text-muted-foreground">Factor Boost</span>
+                  <span className="text-muted-foreground">Threshold Bonus</span>
                   <span className="font-medium tabular-nums text-primary">
                     +{Object.values(processed.factor_boosts).reduce((a, b) => a + b, 0)}
                   </span>
                 </div>
                 <div className="border-t border-border/30 pt-2 flex justify-between text-sm">
-                  <span className="font-semibold">Final Score</span>
+                  <span className="font-semibold">Preset Score</span>
                   <span className="font-bold tabular-nums text-primary">{processed.final_score.toFixed(1)}</span>
                 </div>
+                <p className="text-[10px] text-muted-foreground">
+                  Uses the same thresholds for every sector and drives the Rankings tab. It is
+                  separate from the sector-relative factor scores and can exceed 100.
+                </p>
               </div>
             </CardContent>
           </Card>

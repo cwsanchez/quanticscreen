@@ -6,7 +6,6 @@ import { cn } from '@/lib/utils';
 import {
   BarChart3,
   Sliders,
-  Sparkles,
   Home,
   Menu,
   X,
@@ -18,7 +17,6 @@ import { GlobalSearch } from '@/components/GlobalSearch';
 const navItems = [
   { href: '/', label: 'Dashboard', icon: Home, exact: true },
   { href: '/compare', label: 'Compare', icon: Scale, exact: false },
-  { href: '/ai', label: 'AI Ratings', icon: Sparkles, exact: false },
   { href: '/screener', label: 'Screener', icon: BarChart3, exact: false },
   { href: '/builder', label: 'Builder', icon: Sliders, exact: false },
 ];

@@ -17,11 +17,9 @@ import {
   DEFAULT_METRICS,
   FLAG_NAMES,
   NEGATIVE_FLAGS,
-  processStock,
-  formatLarge,
-  getFloat,
 } from '@/lib/processor';
-import type { ScoringWeights, LogicConfig, ProcessedResult, ProcessorConfig, StockMetrics } from '@/types';
+import { EMPTY } from '@/lib/format';
+import type { ScoringWeights, LogicConfig, ProcessedResult, ProcessorConfig } from '@/types';
 import {
   Save,
   Play,
@@ -106,11 +104,10 @@ export default function BuilderPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ weights, metrics: selectedMetrics, logic }),
       });
-      if (res.ok) {
-        const data = await res.json();
-        setPreviewResults(data.results.slice(0, 20));
-        toast.success(`Preview ready: ${data.results.length} stocks scored`);
-      }
+      if (!res.ok) throw new Error(`Preview failed (${res.status})`);
+      const data = await res.json();
+      setPreviewResults(data.results.slice(0, 20));
+      toast.success(`Preview ready: ${data.results.length} stocks scored`);
     } catch {
       toast.error('Preview failed');
     } finally {
@@ -355,6 +352,7 @@ export default function BuilderPage() {
                         <th className="px-3 py-2 text-left text-xs font-medium text-muted-foreground">Company</th>
                         <th className="px-3 py-2 text-left text-xs font-medium text-muted-foreground">Score</th>
                         <th className="px-3 py-2 text-left text-xs font-medium text-muted-foreground">Base</th>
+                        <th className="px-3 py-2 text-left text-xs font-medium text-muted-foreground">Coverage</th>
                         <th className="px-3 py-2 text-left text-xs font-medium text-muted-foreground">Flags</th>
                       </tr>
                     </thead>
@@ -363,9 +361,10 @@ export default function BuilderPage() {
                         <tr key={r.metrics.Ticker} className="border-b border-border/20 hover:bg-muted/20">
                           <td className="px-3 py-2 text-muted-foreground">{i + 1}</td>
                           <td className="px-3 py-2 font-semibold text-primary">{r.metrics.Ticker}</td>
-                          <td className="px-3 py-2 max-w-[200px] truncate">{r.metrics['Company Name']}</td>
+                          <td className="px-3 py-2 max-w-[200px] truncate">{r.metrics['Company Name'] ?? EMPTY}</td>
                           <td className="px-3 py-2 font-bold tabular-nums text-primary">{r.final_score.toFixed(1)}</td>
                           <td className="px-3 py-2 tabular-nums text-muted-foreground">{r.base_score.toFixed(1)}</td>
+                          <td className="px-3 py-2 tabular-nums text-muted-foreground">{r.data_coverage.available}/{r.data_coverage.total}</td>
                           <td className="px-3 py-2">
                             <div className="flex flex-wrap gap-1">
                               {r.flags.map((f) => (

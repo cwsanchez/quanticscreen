@@ -3,9 +3,11 @@ import { searchTickers } from '@/lib/yahoo';
 
 export const dynamic = 'force-dynamic';
 
+const MAX_QUERY_LENGTH = 64;
+
 export async function GET(request: NextRequest) {
-  const query = request.nextUrl.searchParams.get('q');
-  if (!query || query.length < 1) {
+  const query = (request.nextUrl.searchParams.get('q') ?? '').trim().slice(0, MAX_QUERY_LENGTH);
+  if (!query) {
     return NextResponse.json([]);
   }
 

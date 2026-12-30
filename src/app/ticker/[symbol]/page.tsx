@@ -5,8 +5,9 @@ import { useRouter } from 'next/navigation';
 import StockDetail from '@/components/StockDetail';
 
 export default function TickerPage({ params }: { params: Promise<{ symbol: string }> }) {
-  const { symbol } = use(params);
+  // Index symbols such as ^GSPC arrive percent-encoded.
+  const symbol = decodeURIComponent(use(params).symbol).toUpperCase();
   const router = useRouter();
 
-  return <StockDetail symbol={symbol} onBack={() => router.back()} />;
+  return <StockDetail key={symbol} symbol={symbol} onBack={() => router.back()} />;
 }

@@ -1,8 +1,20 @@
 import { getServiceClient } from './supabase';
-import type { StockMetrics, PriceHistoryPoint, AiReview, StockNews, NewsHeadline } from '@/types';
+import type { StockMetrics, PriceHistoryPoint } from '@/types';
 
-function val(v: unknown): unknown {
-  return v === 'N/A' ? null : v;
+/** Normalizes missing values (including legacy 'N/A' strings) to null before writing. */
+function val<T>(v: T): T | null {
+  if (v === undefined || v === 'N/A' || Number.isNaN(v)) return null;
+  return v;
+}
+
+function toNumber(v: unknown): number | null {
+  if (v === null || v === undefined || v === '' || v === 'N/A') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+function toText(v: unknown): string | null {
+  return v === null || v === undefined || v === '' || v === 'N/A' ? null : String(v);
 }
 
 export async function saveMetrics(metrics: StockMetrics): Promise<number | null> {
@@ -13,21 +25,20 @@ export async function saveMetrics(metrics: StockMetrics): Promise<number | null>
     .upsert(
       {
         ticker: metrics.Ticker,
-        company_name: metrics['Company Name'] ?? 'N/A',
-        industry: metrics.Industry ?? 'N/A',
-        sector: metrics.Sector ?? 'N/A',
+        company_name: val(metrics['Company Name']),
+        industry: val(metrics.Industry),
+        sector: val(metrics.Sector),
         quote_type: metrics.quoteType ?? 'EQUITY',
       },
       { onConflict: 'ticker' }
     );
   if (stockError) console.error('Stock upsert error:', stockError);
 
-  const now = new Date().toISOString();
   const { data, error } = await sb
     .from('metric_fetches')
     .insert({
       ticker: metrics.Ticker,
-      fetch_timestamp: now,
+      fetch_timestamp: metrics.fetch_timestamp ?? new Date().toISOString(),
       pe: val(metrics['P/E']),
       roe: val(metrics.ROE),
       de: val(metrics['D/E']),
@@ -70,14 +81,13 @@ export async function saveMetrics(metrics: StockMetrics): Promise<number | null>
 }
 
 function rowToMetrics(row: Record<string, unknown>, stock?: Record<string, unknown>): StockMetrics {
-  const v = (k: string) => (row[k] != null ? row[k] : 'N/A') as number | 'N/A';
-  const s = (k: string) => (row[k] != null ? String(row[k]) : 'N/A') as string | 'N/A';
+  const v = (k: string) => toNumber(row[k]);
 
   return {
     Ticker: String(row.ticker),
-    'Company Name': stock?.company_name ? String(stock.company_name) : 'N/A',
-    Industry: stock?.industry ? String(stock.industry) : 'N/A',
-    Sector: stock?.sector ? String(stock.sector) : 'N/A',
+    'Company Name': toText(stock?.company_name),
+    Industry: toText(stock?.industry),
+    Sector: toText(stock?.sector),
     'P/E': v('pe'),
     ROE: v('roe'),
     'D/E': v('de'),
@@ -104,16 +114,23 @@ function rowToMetrics(row: Record<string, unknown>, stock?: Record<string, unkno
     'Revenue Growth': v('revenue_growth'),
     'Earnings Growth': v('earnings_growth'),
     'Forward P/E': v('forward_pe'),
-    'Analyst Rating': s('analyst_rating'),
+    'Analyst Rating': toText(row.analyst_rating),
     'Analyst Mean': v('analyst_mean'),
     'Target Price': v('target_price'),
-    Sentiment: s('sentiment'),
+    Sentiment: toText(row.sentiment),
     fetch_timestamp: String(row.fetch_timestamp ?? ''),
     fetch_id: Number(row.fetch_id ?? 0),
   };
 }
 
-export async function getLatestMetrics(ticker: string): Promise<StockMetrics | null> {
+/**
+ * Returns the most recent metrics for a ticker, or null if there are none newer
+ * than `maxAgeHours`. Pass `null` to accept a row of any age.
+ */
+export async function getLatestMetrics(
+  ticker: string,
+  maxAgeHours: number | null = 72
+): Promise<StockMetrics | null> {
   const sb = getServiceClient();
   const { data } = await sb
     .from('metric_fetches')
@@ -121,32 +138,32 @@ export async function getLatestMetrics(ticker: string): Promise<StockMetrics | n
     .eq('ticker', ticker)
     .order('fetch_timestamp', { ascending: false })
     .limit(1)
-    .single();
+    .maybeSingle();
 
   if (!data) return null;
 
-  const fetchTime = new Date(data.fetch_timestamp).getTime();
-  const hoursSince = (Date.now() - fetchTime) / (1000 * 60 * 60);
-  if (hoursSince > 72) return null;
+  if (maxAgeHours !== null) {
+    const ageMs = Date.now() - new Date(data.fetch_timestamp).getTime();
+    if (ageMs > maxAgeHours * 60 * 60 * 1000) return null;
+  }
 
   return rowToMetrics(data, data.stocks);
 }
 
+/** Maps each ticker that has metrics to the timestamp of its latest fetch. */
+export async function getLatestFetchTimes(): Promise<Map<string, string>> {
+  const sb = getServiceClient();
+  const { data, error } = await sb.from('latest_metrics').select('ticker, fetch_timestamp');
+  if (error) throw new Error(`Failed to load fetch times: ${error.message}`);
+  return new Map((data ?? []).map((r) => [r.ticker, r.fetch_timestamp]));
+}
+
 export async function getAllLatestMetrics(): Promise<StockMetrics[]> {
   const sb = getServiceClient();
-
-  const { data: stocks } = await sb.from('stocks').select('ticker');
-  if (!stocks || stocks.length === 0) return [];
+  const { data: fetches, error } = await sb.from('latest_metrics').select('*, stocks(*)');
+  if (error) throw new Error(`Failed to load latest metrics: ${error.message}`);
 
   const allMetrics: StockMetrics[] = [];
-
-  // Get latest metric for each stock by fetching all and grouping
-  const { data: fetches } = await sb
-    .from('latest_metrics')
-    .select('*, stocks(*)');
-
-  if (!fetches) return [];
-
   for (const row of fetches) {
     // Only equities are useful in the screener / fundamental rankings — ETFs,
     // mutual funds and indices don't report the metrics we score on, so they'd
@@ -178,22 +195,6 @@ export async function getUniqueSectors(): Promise<string[]> {
   if (!data) return [];
   const sectors = [...new Set(data.map((r) => r.sector).filter((s) => s && s !== 'N/A'))];
   return sectors.sort();
-}
-
-export async function getStaleTickers(): Promise<string[]> {
-  const sb = getServiceClient();
-  const cutoff = new Date(Date.now() - 12 * 60 * 60 * 1000).toISOString();
-
-  const { data: allStocks } = await sb.from('stocks').select('ticker');
-  if (!allStocks) return [];
-
-  const { data: freshFetches } = await sb
-    .from('latest_metrics')
-    .select('ticker, fetch_timestamp')
-    .gte('fetch_timestamp', cutoff);
-
-  const freshSet = new Set(freshFetches?.map((f) => f.ticker) ?? []);
-  return allStocks.filter((s) => !freshSet.has(s.ticker)).map((s) => s.ticker);
 }
 
 export async function getPriceHistory(ticker: string): Promise<PriceHistoryPoint[] | null> {
@@ -241,148 +242,9 @@ export async function getRecentlyViewedTickers(limit: number = 50): Promise<stri
   return data?.map((r) => r.ticker) ?? [];
 }
 
-export async function getMetadata(key: string): Promise<string | null> {
-  const sb = getServiceClient();
-  const { data } = await sb.from('metadata').select('value').eq('key', key).single();
-  return data?.value ?? null;
-}
-
 export async function setMetadata(key: string, value: string): Promise<void> {
   const sb = getServiceClient();
   await sb.from('metadata').upsert({ key, value }, { onConflict: 'key' });
-}
-
-export async function deleteStock(ticker: string): Promise<void> {
-  const sb = getServiceClient();
-  await sb.from('processed_results').delete().in(
-    'fetch_id',
-    sb.from('metric_fetches').select('fetch_id').eq('ticker', ticker) as unknown as number[]
-  );
-  await sb.from('metric_fetches').delete().eq('ticker', ticker);
-  await sb.from('price_history').delete().eq('ticker', ticker);
-  await sb.from('stocks').delete().eq('ticker', ticker);
-}
-
-export async function getLatestAiReview(
-  ticker: string,
-  maxAgeDays: number = 7
-): Promise<AiReview | null> {
-  const sb = getServiceClient();
-  const { data } = await sb
-    .from('ai_reviews')
-    .select('*')
-    .eq('ticker', ticker)
-    .order('generated_at', { ascending: false })
-    .limit(1)
-    .maybeSingle();
-  if (!data) return null;
-  const ageMs = Date.now() - new Date(data.generated_at).getTime();
-  if (ageMs > maxAgeDays * 24 * 60 * 60 * 1000) return null;
-  return data as AiReview;
-}
-
-export async function saveAiReview(review: Omit<AiReview, 'id' | 'generated_at'> & { generated_at?: string }): Promise<AiReview | null> {
-  const sb = getServiceClient();
-  const { data, error } = await sb
-    .from('ai_reviews')
-    .insert({
-      ticker: review.ticker,
-      generated_at: review.generated_at ?? new Date().toISOString(),
-      bull_case: review.bull_case,
-      bear_case: review.bear_case,
-      institutional_sentiment: review.institutional_sentiment,
-      retail_sentiment: review.retail_sentiment,
-      key_metrics: review.key_metrics,
-      verdict: review.verdict,
-      confidence: review.confidence,
-      model: review.model ?? null,
-    })
-    .select('*')
-    .single();
-  if (error) {
-    console.error('AI review insert error:', error);
-    return null;
-  }
-  return data as AiReview;
-}
-
-export async function getTickersWithStaleAiReviews(
-  candidates: string[],
-  maxAgeDays: number = 7
-): Promise<string[]> {
-  if (candidates.length === 0) return [];
-  const sb = getServiceClient();
-  const cutoff = new Date(Date.now() - maxAgeDays * 24 * 60 * 60 * 1000).toISOString();
-  const { data } = await sb
-    .from('ai_reviews')
-    .select('ticker, generated_at')
-    .in('ticker', candidates)
-    .gte('generated_at', cutoff);
-  const fresh = new Set((data ?? []).map((r) => r.ticker));
-  return candidates.filter((t) => !fresh.has(t));
-}
-
-export async function getLatestStockNews(
-  ticker: string,
-  maxAgeHours: number = 24
-): Promise<StockNews | null> {
-  const sb = getServiceClient();
-  const { data } = await sb
-    .from('stock_news')
-    .select('*')
-    .eq('ticker', ticker)
-    .order('generated_at', { ascending: false })
-    .limit(1)
-    .maybeSingle();
-  if (!data) return null;
-  const ageMs = Date.now() - new Date(data.generated_at).getTime();
-  if (ageMs > maxAgeHours * 60 * 60 * 1000) return null;
-  return normalizeStockNews(data);
-}
-
-export async function saveStockNews(
-  news: Omit<StockNews, 'id' | 'generated_at'> & { generated_at?: string }
-): Promise<StockNews | null> {
-  const sb = getServiceClient();
-  const { data, error } = await sb
-    .from('stock_news')
-    .insert({
-      ticker: news.ticker,
-      generated_at: news.generated_at ?? new Date().toISOString(),
-      summary: news.summary,
-      headlines: news.headlines,
-      model: news.model ?? null,
-    })
-    .select('*')
-    .single();
-  if (error) {
-    console.error('Stock news insert error:', error);
-    return null;
-  }
-  return normalizeStockNews(data);
-}
-
-function normalizeStockNews(row: Record<string, unknown>): StockNews {
-  const rawHeadlines = row.headlines;
-  let headlines: NewsHeadline[] = [];
-  if (Array.isArray(rawHeadlines)) {
-    headlines = rawHeadlines as NewsHeadline[];
-  } else if (typeof rawHeadlines === 'string') {
-    try {
-      const parsed = JSON.parse(rawHeadlines);
-      headlines = Array.isArray(parsed) ? parsed : [];
-    } catch {
-      headlines = [];
-    }
-  }
-  return {
-    id: row.id as number | undefined,
-    ticker: String(row.ticker),
-    generated_at: String(row.generated_at),
-    summary: (row.summary as string) ?? '',
-    headlines,
-    model: (row.model as string | null) ?? null,
-  };
 }
 
 export async function pruneOldMetrics(

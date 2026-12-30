@@ -1,98 +1,69 @@
 import { NextRequest, NextResponse } from 'next/server';
-
-export const dynamic = 'force-dynamic';
-
-import { fetchStockMetrics, fetchPriceHistory } from '@/lib/yahoo';
+import { fetchStockMetrics, fetchPriceHistory, isValidTicker } from '@/lib/yahoo';
 import {
   saveMetrics,
   getLatestMetrics,
   savePriceHistory,
   getPriceHistory,
   touchStockView,
-  getLatestAiReview,
 } from '@/lib/db';
 import { processStock, PRESETS, DEFAULT_WEIGHTS, DEFAULT_METRICS } from '@/lib/processor';
-import { getServiceClient } from '@/lib/supabase';
-import type { StockMetrics, LogicConfig, AiReview } from '@/types';
+import type { StockFetchResponse } from '@/types';
+
+export const dynamic = 'force-dynamic';
+
+const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const REFRESH_COOLDOWN_MS = 15 * 60 * 1000;
 
 export async function GET(request: NextRequest) {
-  const ticker = request.nextUrl.searchParams.get('ticker');
+  const ticker = request.nextUrl.searchParams.get('ticker')?.trim().toUpperCase() ?? '';
   const preset = request.nextUrl.searchParams.get('preset') ?? 'Overall';
   const forceRefresh = request.nextUrl.searchParams.get('refresh') === 'true';
 
-  if (!ticker) {
-    return NextResponse.json({ error: 'Ticker required' }, { status: 400 });
+  if (!isValidTicker(ticker)) {
+    return NextResponse.json({ error: 'A valid ticker is required' }, { status: 400 });
   }
 
-  const upperTicker = ticker.toUpperCase();
-
   try {
-    let metrics: StockMetrics | null = null;
+    const cached = await getLatestMetrics(ticker, null);
+    const cacheAgeMs = cached
+      ? Date.now() - new Date(cached.fetch_timestamp ?? 0).getTime()
+      : Infinity;
+    const useCache = cacheAgeMs < (forceRefresh ? REFRESH_COOLDOWN_MS : CACHE_TTL_MS);
 
-    if (!forceRefresh) {
-      metrics = await getLatestMetrics(upperTicker);
-      if (metrics) {
-        const fetchTime = new Date(metrics.fetch_timestamp ?? '').getTime();
-        const hoursSince = (Date.now() - fetchTime) / (1000 * 60 * 60);
-        if (hoursSince > 24) {
-          metrics = null;
-        }
-      }
-    }
+    const fetched = useCache ? null : await fetchStockMetrics(ticker);
+    if (fetched) await saveMetrics(fetched);
 
+    const metrics = fetched ?? cached;
     if (!metrics) {
-      const fetched = await fetchStockMetrics(upperTicker);
-      if (!fetched) {
-        return NextResponse.json({ error: 'Failed to fetch metrics' }, { status: 404 });
-      }
-
-      const sb = getServiceClient();
-      await sb.from('stocks').upsert(
-        {
-          ticker: upperTicker,
-          company_name: fetched['Company Name'] ?? 'N/A',
-          industry: fetched.Industry ?? 'N/A',
-          sector: fetched.Sector ?? 'N/A',
-          quote_type: fetched.quoteType ?? 'EQUITY',
-        },
-        { onConflict: 'ticker' }
-      );
-
-      await saveMetrics(fetched);
-      metrics = fetched;
+      return NextResponse.json({ error: `No data found for ${ticker}` }, { status: 404 });
     }
 
-    const logic: LogicConfig = PRESETS[preset] ?? PRESETS.Overall;
-    const processed = processStock(metrics, DEFAULT_WEIGHTS, DEFAULT_METRICS, logic);
-
-    let history = await getPriceHistory(upperTicker);
+    let history = await getPriceHistory(ticker);
     if (!history) {
-      history = await fetchPriceHistory(upperTicker);
-      if (history && history.length > 0) {
-        await savePriceHistory(upperTicker, history);
-      }
+      history = await fetchPriceHistory(ticker);
+      if (history.length > 0) await savePriceHistory(ticker, history);
     }
 
     // Mark this ticker as recently viewed so the background cron prioritizes
     // keeping its metrics fresh. Don't fail the request if this fails.
     try {
-      await touchStockView(upperTicker);
-    } catch {
-      /* ignore */
-    }
-
-    let aiReview: AiReview | null = null;
-    try {
-      aiReview = await getLatestAiReview(upperTicker, 30);
+      await touchStockView(ticker);
     } catch {
       /* ignore */
     }
 
     return NextResponse.json({
-      processed,
-      history: history ?? [],
-      aiReview,
-    });
+      processed: processStock(
+        metrics,
+        DEFAULT_WEIGHTS,
+        DEFAULT_METRICS,
+        PRESETS[preset] ?? PRESETS.Overall
+      ),
+      history,
+      stale: !useCache && !fetched,
+      cooldown: useCache && forceRefresh,
+    } satisfies StockFetchResponse);
   } catch (err) {
     console.error('Fetch error:', err);
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });

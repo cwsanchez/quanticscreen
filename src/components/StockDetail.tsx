@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   TrendingUp,
   TrendingDown,
@@ -14,30 +14,19 @@ import {
   BarChart3,
   ArrowUpRight,
   ArrowDownRight,
-  ArrowRight,
-  Sparkles,
-  Building2,
-  Users,
-  Gauge,
-  Newspaper,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Skeleton } from '@/components/ui/skeleton';
-import {
-  processStock,
-  getFloat,
-  formatLarge,
-  PRESETS,
-  DEFAULT_WEIGHTS,
-  DEFAULT_METRICS,
-  NEGATIVE_FLAGS,
-} from '@/lib/processor';
+import { NEGATIVE_FLAGS } from '@/lib/processor';
+import { computeRankings, getRankingCategories, RANKING_PRESETS } from '@/lib/rankings';
+import { EMPTY, formatLarge, formatMoney, formatNumber, formatPercent } from '@/lib/format';
+import { DataFreshness } from '@/components/DataFreshness';
 import { PinButton } from '@/components/WatchlistSidebar';
-import { StockNewsOverviewCard, StockNewsPanel } from '@/components/StockNews';
-import type { ProcessedResult, PriceHistoryPoint, AiReview } from '@/types';
+import type { ProcessedResult, PriceHistoryPoint, Rankings, StockFetchResponse } from '@/types';
+import { toast } from 'sonner';
 import {
   ResponsiveContainer,
   AreaChart,
@@ -52,22 +41,13 @@ const TIME_RANGES = ['1D', '1W', '1M', '3M', '6M', '1Y', '5Y', 'Max'] as const;
 type TimeRange = typeof TIME_RANGES[number];
 const INTRADAY_RANGES = new Set<TimeRange>(['1D', '1W']);
 
-function filterDataByRange(data: PriceHistoryPoint[], range: TimeRange): PriceHistoryPoint[] {
-  if (!data || data.length === 0) return [];
-  if (range === 'Max') return data;
-  const now = new Date();
+/** Ranges that can be cut from the 1Y daily history already on the page. */
+const DAILY_RANGE_MONTHS: Partial<Record<TimeRange, number>> = { '1M': 1, '3M': 3, '6M': 6, '1Y': 12 };
+
+function trimToMonths(data: PriceHistoryPoint[], months: number): PriceHistoryPoint[] {
   const cutoff = new Date();
-  switch (range) {
-    case '1D': cutoff.setDate(now.getDate() - 1); break;
-    case '1W': cutoff.setDate(now.getDate() - 7); break;
-    case '1M': cutoff.setMonth(now.getMonth() - 1); break;
-    case '3M': cutoff.setMonth(now.getMonth() - 3); break;
-    case '6M': cutoff.setMonth(now.getMonth() - 6); break;
-    case '1Y': cutoff.setFullYear(now.getFullYear() - 1); break;
-    case '5Y': cutoff.setFullYear(now.getFullYear() - 5); break;
-  }
-  const filtered = data.filter((d) => new Date(d.date) >= cutoff);
-  return filtered.length > 0 ? filtered : data;
+  cutoff.setMonth(cutoff.getMonth() - months);
+  return data.filter((d) => new Date(d.date) >= cutoff);
 }
 
 function formatRangeLabel(range: TimeRange, iso: string): string {
@@ -78,10 +58,11 @@ function formatRangeLabel(range: TimeRange, iso: string): string {
     }
     return d.toLocaleDateString('en-US', { weekday: 'short', hour: 'numeric' });
   }
+  // Daily closes are date-only (UTC midnight), so format in UTC to keep the day.
   if (range === '5Y' || range === 'Max') {
-    return d.toLocaleDateString('en-US', { year: '2-digit', month: 'short' });
+    return d.toLocaleDateString('en-US', { year: '2-digit', month: 'short', timeZone: 'UTC' });
   }
-  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 }
 
 function formatTooltipLabel(range: TimeRange, iso: string): string {
@@ -95,7 +76,7 @@ function formatTooltipLabel(range: TimeRange, iso: string): string {
       minute: '2-digit',
     });
   }
-  return d.toLocaleDateString('en-US', { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' });
+  return d.toLocaleDateString('en-US', { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' });
 }
 
 function PriceChart({ data, range }: { data: PriceHistoryPoint[]; range: TimeRange }) {
@@ -180,33 +161,17 @@ function ScoreBadge({ label, score, icon: Icon }: { label: string; score: number
   );
 }
 
-function MetricRow({ label, value, suffix = '' }: { label: string; value: string | number | 'N/A'; suffix?: string }) {
-  const display = value === 'N/A' || value === null || value === undefined
-    ? '—'
-    : typeof value === 'number'
-      ? `${value.toFixed(2)}${suffix}`
-      : `${value}${suffix}`;
+function MetricRow({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex items-center justify-between py-2 border-b border-border/20 last:border-0">
       <span className="text-xs text-muted-foreground">{label}</span>
-      <span className="text-xs font-medium tabular-nums">{display}</span>
+      <span className="text-xs font-medium tabular-nums">{value}</span>
     </div>
   );
 }
 
-function RankingsGrid({ rankings }: { rankings: Record<string, string> }) {
-  const presets = ['Value', 'Growth', 'Momentum', 'Quality'];
-  const categories = Object.keys(
-    Object.fromEntries(
-      Object.keys(rankings)
-        .map((k) => {
-          const parts = k.split('_');
-          return parts.slice(1).join('_');
-        })
-        .filter(Boolean)
-        .map((c) => [c, true])
-    )
-  );
+function RankingsGrid({ rankings }: { rankings: Rankings }) {
+  const categories = getRankingCategories(rankings);
 
   return (
     <div className="overflow-x-auto">
@@ -220,12 +185,12 @@ function RankingsGrid({ rankings }: { rankings: Record<string, string> }) {
           </tr>
         </thead>
         <tbody>
-          {presets.map((preset) => (
+          {RANKING_PRESETS.map((preset) => (
             <tr key={preset} className="border-b border-border/20">
               <td className="py-2 font-medium">{preset}</td>
               {categories.map((cat) => (
                 <td key={cat} className="py-2 text-center tabular-nums">
-                  {rankings[`${preset}_${cat}`] ?? '—'}
+                  {rankings[`${preset}_${cat}`] ?? EMPTY}
                 </td>
               ))}
             </tr>
@@ -236,443 +201,21 @@ function RankingsGrid({ rankings }: { rankings: Record<string, string> }) {
   );
 }
 
-function formatRelativeTime(iso: string): string {
-  const then = new Date(iso).getTime();
-  if (!Number.isFinite(then)) return '';
-  const deltaMs = Date.now() - then;
-  const mins = Math.round(deltaMs / 60000);
-  if (mins < 1) return 'just now';
-  if (mins < 60) return `${mins} minute${mins === 1 ? '' : 's'} ago`;
-  const hours = Math.round(mins / 60);
-  if (hours < 24) return `${hours} hour${hours === 1 ? '' : 's'} ago`;
-  const days = Math.round(hours / 24);
-  if (days < 30) return `${days} day${days === 1 ? '' : 's'} ago`;
-  const months = Math.round(days / 30);
-  return `${months} month${months === 1 ? '' : 's'} ago`;
+async function fetchStock(symbol: string, refresh = false): Promise<StockFetchResponse> {
+  const params = new URLSearchParams({ ticker: symbol });
+  if (refresh) params.set('refresh', 'true');
+  const res = await fetch(`/api/stocks/fetch?${params}`);
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new Error(body?.error ?? `Request failed (${res.status})`);
+  }
+  return res.json();
 }
 
-function verdictStyle(verdict: string): string {
-  const v = verdict.toLowerCase();
-  if (v.includes('strong buy')) return 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400';
-  if (v.includes('buy')) return 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400';
-  if (v.includes('strong sell')) return 'bg-red-500/15 border-red-500/40 text-red-400';
-  if (v.includes('sell')) return 'bg-red-500/10 border-red-500/30 text-red-400';
-  return 'bg-amber-500/10 border-amber-500/30 text-amber-400';
-}
-
-function AiSnapshot({ symbol, onViewFull }: { symbol: string; onViewFull: () => void }) {
-  const [review, setReview] = useState<AiReview | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    const load = async () => {
-      setLoading(true);
-      setError(null);
-      try {
-        const res = await fetch(`/api/ai/review/${symbol}`);
-        const data = await res.json();
-        if (cancelled) return;
-        if (!res.ok) {
-          setError(data?.error ?? 'Failed to load AI analysis');
-          setReview(null);
-        } else {
-          setReview(data.review as AiReview);
-        }
-      } catch {
-        if (!cancelled) setError('Network error while loading AI analysis');
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    };
-    load();
-    return () => {
-      cancelled = true;
-    };
-  }, [symbol]);
-
-  if (loading) {
-    return (
-      <Card className="border-border/30 bg-card/30">
-        <CardContent className="p-4">
-          <Skeleton className="h-16 w-full" />
-        </CardContent>
-      </Card>
-    );
-  }
-
-  if (error || !review) {
-    const missingKey = error ? /XAI_API_KEY|missing_api_key/i.test(error) : false;
-    return (
-      <Card className="border-border/30 bg-card/30">
-        <CardContent className="p-4">
-          <div className="flex items-center justify-between gap-3 flex-wrap">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary/10">
-                <Sparkles className="h-4 w-4 text-primary" />
-              </div>
-              <div className="min-w-0">
-                <p className="text-xs uppercase tracking-wider text-muted-foreground">
-                  xAI Grok Analysis
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  {missingKey
-                    ? 'Set XAI_API_KEY to enable AI analysis.'
-                    : review === null && !error
-                      ? 'No AI analysis yet.'
-                      : 'AI analysis unavailable.'}
-                </p>
-              </div>
-            </div>
-            <Button size="sm" variant="outline" onClick={onViewFull}>
-              Full Summary
-              <ArrowRight className="ml-1 h-3 w-3" />
-            </Button>
-          </div>
-        </CardContent>
-      </Card>
-    );
-  }
-
-  return (
-    <div className="space-y-4">
-      <Card className="border-border/30 bg-gradient-to-br from-primary/5 via-card/30 to-card/30">
-        <CardContent className="p-5">
-          <div className="flex items-center justify-between gap-4 flex-wrap">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-primary/10">
-                <Sparkles className="h-5 w-5 text-primary" />
-              </div>
-              <div className="min-w-0">
-                <p className="text-xs uppercase tracking-wider text-muted-foreground">
-                  xAI Grok Analysis
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  Last generated: {formatRelativeTime(review.generated_at)}
-                  {review.model ? ` · ${review.model}` : ''}
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-3 flex-wrap">
-              <div className={`rounded-lg border px-3 py-1.5 text-sm font-bold ${verdictStyle(review.verdict)}`}>
-                {review.verdict}
-              </div>
-              <div className="text-xs text-muted-foreground">
-                Confidence
-                <div className="mt-0.5 flex items-center gap-2">
-                  <div className="h-1.5 w-24 rounded-full bg-secondary">
-                    <div
-                      className="h-full rounded-full bg-primary"
-                      style={{ width: `${Math.max(0, Math.min(100, review.confidence))}%` }}
-                    />
-                  </div>
-                  <span className="font-semibold text-foreground tabular-nums">{review.confidence}%</span>
-                </div>
-              </div>
-              <Button size="sm" variant="outline" onClick={onViewFull}>
-                Full Summary
-                <ArrowRight className="ml-1 h-3 w-3" />
-              </Button>
-            </div>
-          </div>
-        </CardContent>
-      </Card>
-
-      {(review.institutional_sentiment || review.retail_sentiment) && (
-        <div className="grid gap-4 md:grid-cols-2">
-          <Card className="border-border/30 bg-card/30">
-            <CardHeader className="pb-2">
-              <CardTitle className="flex items-center gap-2 text-sm">
-                <Building2 className="h-4 w-4 text-primary" /> Institutional Sentiment
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <p className="text-sm leading-relaxed text-foreground/90 whitespace-pre-line line-clamp-6">
-                {review.institutional_sentiment || '—'}
-              </p>
-            </CardContent>
-          </Card>
-          <Card className="border-border/30 bg-card/30">
-            <CardHeader className="pb-2">
-              <CardTitle className="flex items-center gap-2 text-sm">
-                <Users className="h-4 w-4 text-primary" /> Retail Sentiment
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <p className="text-sm leading-relaxed text-foreground/90 whitespace-pre-line line-clamp-6">
-                {review.retail_sentiment || '—'}
-              </p>
-            </CardContent>
-          </Card>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function AiAnalysisPanel({ symbol }: { symbol: string }) {
-  const [review, setReview] = useState<AiReview | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [generating, setGenerating] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const load = async (force = false) => {
-    if (force) setGenerating(true);
-    else setLoading(true);
-    setError(null);
-    try {
-      const res = await fetch(
-        `/api/ai/review/${symbol}${force ? '?refresh=true' : ''}`
-      );
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data?.error ?? 'Failed to load AI analysis');
-        setReview(null);
-      } else {
-        setReview(data.review as AiReview);
-      }
-    } catch {
-      setError('Network error while loading AI analysis');
-    } finally {
-      setLoading(false);
-      setGenerating(false);
-    }
-  };
-
-  useEffect(() => {
-    load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [symbol]);
-
-  if (loading) {
-    return (
-      <div className="space-y-4">
-        <Skeleton className="h-24 w-full" />
-        <div className="grid gap-4 md:grid-cols-2">
-          <Skeleton className="h-48" />
-          <Skeleton className="h-48" />
-          <Skeleton className="h-48" />
-          <Skeleton className="h-48" />
-        </div>
-      </div>
-    );
-  }
-
-  if (error) {
-    const missingKey = /XAI_API_KEY|missing_api_key/i.test(error);
-    return (
-      <Card className="border-border/30 bg-card/30">
-        <CardContent className="p-6 text-center space-y-3">
-          <Sparkles className="mx-auto h-8 w-8 text-primary" />
-          <p className="text-sm font-medium">AI analysis unavailable</p>
-          <p className="text-xs text-muted-foreground max-w-md mx-auto">
-            {missingKey
-              ? 'Set the XAI_API_KEY environment variable to enable AI-generated company analysis powered by xAI Grok.'
-              : error}
-          </p>
-          {!missingKey && (
-            <Button size="sm" variant="outline" onClick={() => load(true)} disabled={generating}>
-              {generating ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : null}
-              Try again
-            </Button>
-          )}
-        </CardContent>
-      </Card>
-    );
-  }
-
-  if (!review) {
-    return (
-      <Card className="border-border/30 bg-card/30">
-        <CardContent className="p-6 text-center text-sm text-muted-foreground">
-          No AI analysis yet.
-          <div className="mt-3">
-            <Button size="sm" onClick={() => load(true)} disabled={generating}>
-              {generating ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <Sparkles className="mr-1 h-3 w-3" />}
-              Generate
-            </Button>
-          </div>
-        </CardContent>
-      </Card>
-    );
-  }
-
-  const km = (review.key_metrics ?? {}) as Record<string, unknown>;
-  const scoreKeys: Array<[string, string]> = [
-    ['overall_score', 'Overall'],
-    ['value_score', 'Value'],
-    ['growth_score', 'Growth'],
-    ['momentum_score', 'Momentum'],
-    ['quality_score', 'Quality'],
-  ];
-  const topRatios = (km.top_ratios && typeof km.top_ratios === 'object'
-    ? (km.top_ratios as Record<string, unknown>)
-    : {}) as Record<string, unknown>;
-
-  return (
-    <div className="space-y-4">
-      {/* Verdict hero */}
-      <Card className="border-border/30 bg-gradient-to-br from-primary/5 via-card/30 to-card/30">
-        <CardContent className="p-5">
-          <div className="flex items-center justify-between gap-4 flex-wrap">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-primary/10">
-                <Sparkles className="h-5 w-5 text-primary" />
-              </div>
-              <div className="min-w-0">
-                <p className="text-xs uppercase tracking-wider text-muted-foreground">
-                  xAI Grok Analysis
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  Last generated: {formatRelativeTime(review.generated_at)}
-                  {review.model ? ` · ${review.model}` : ''}
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-3 flex-wrap">
-              <div className={`rounded-lg border px-3 py-1.5 text-sm font-bold ${verdictStyle(review.verdict)}`}>
-                {review.verdict}
-              </div>
-              <div className="text-xs text-muted-foreground">
-                Confidence
-                <div className="mt-0.5 flex items-center gap-2">
-                  <div className="h-1.5 w-24 rounded-full bg-secondary">
-                    <div
-                      className="h-full rounded-full bg-primary"
-                      style={{ width: `${Math.max(0, Math.min(100, review.confidence))}%` }}
-                    />
-                  </div>
-                  <span className="font-semibold text-foreground tabular-nums">{review.confidence}%</span>
-                </div>
-              </div>
-              <Button size="sm" variant="outline" onClick={() => load(true)} disabled={generating}>
-                {generating ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <RefreshCw className="mr-1 h-3 w-3" />}
-                Regenerate
-              </Button>
-            </div>
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* Bull / Bear */}
-      <div className="grid gap-4 md:grid-cols-2">
-        <Card className="border-emerald-500/30 bg-emerald-500/5">
-          <CardHeader className="pb-2">
-            <CardTitle className="flex items-center gap-2 text-sm text-emerald-400">
-              <TrendingUp className="h-4 w-4" /> Bull Case
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <p className="text-sm leading-relaxed text-foreground/90 whitespace-pre-line">
-              {review.bull_case || '—'}
-            </p>
-          </CardContent>
-        </Card>
-        <Card className="border-red-500/30 bg-red-500/5">
-          <CardHeader className="pb-2">
-            <CardTitle className="flex items-center gap-2 text-sm text-red-400">
-              <TrendingDown className="h-4 w-4" /> Bear Case
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <p className="text-sm leading-relaxed text-foreground/90 whitespace-pre-line">
-              {review.bear_case || '—'}
-            </p>
-          </CardContent>
-        </Card>
-      </div>
-
-      {/* Sentiments */}
-      <div className="grid gap-4 md:grid-cols-2">
-        <Card className="border-border/30 bg-card/30">
-          <CardHeader className="pb-2">
-            <CardTitle className="flex items-center gap-2 text-sm">
-              <Building2 className="h-4 w-4 text-primary" /> Institutional Sentiment
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <p className="text-sm leading-relaxed text-foreground/90 whitespace-pre-line">
-              {review.institutional_sentiment || '—'}
-            </p>
-          </CardContent>
-        </Card>
-        <Card className="border-border/30 bg-card/30">
-          <CardHeader className="pb-2">
-            <CardTitle className="flex items-center gap-2 text-sm">
-              <Users className="h-4 w-4 text-primary" /> Retail Sentiment
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <p className="text-sm leading-relaxed text-foreground/90 whitespace-pre-line">
-              {review.retail_sentiment || '—'}
-            </p>
-          </CardContent>
-        </Card>
-      </div>
-
-      {/* Key metrics */}
-      <Card className="border-border/30 bg-card/30">
-        <CardHeader className="pb-2">
-          <CardTitle className="flex items-center gap-2 text-sm">
-            <Gauge className="h-4 w-4 text-primary" /> Key Metrics
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-            {scoreKeys.map(([key, label]) => {
-              const raw = km[key];
-              const num = typeof raw === 'number' ? raw : Number(raw);
-              const val = Number.isFinite(num) ? Math.round(num) : null;
-              return (
-                <div
-                  key={key}
-                  className="rounded-lg border border-border/30 bg-card/50 p-3 text-center"
-                >
-                  <p className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
-                    {label}
-                  </p>
-                  <p className="mt-1 text-xl font-bold tabular-nums text-primary">
-                    {val ?? '—'}
-                  </p>
-                  <div className="mt-1 h-1 w-full rounded-full bg-secondary">
-                    <div
-                      className="h-full rounded-full bg-primary"
-                      style={{ width: `${Math.max(0, Math.min(100, val ?? 0))}%` }}
-                    />
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-          {Object.keys(topRatios).length > 0 && (
-            <div>
-              <p className="mb-2 text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                Top Ratios
-              </p>
-              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                {Object.entries(topRatios).map(([label, value]) => (
-                  <div
-                    key={label}
-                    className="flex items-center justify-between rounded-md border border-border/20 bg-card/30 px-3 py-1.5"
-                  >
-                    <span className="text-xs text-muted-foreground">{label}</span>
-                    <span className="text-xs font-medium tabular-nums">
-                      {typeof value === 'number' || typeof value === 'string' ? String(value) : '—'}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </CardContent>
-      </Card>
-
-      <p className="text-[10px] text-muted-foreground text-center">
-        AI-generated analysis for informational purposes only. Not financial advice.
-      </p>
-    </div>
-  );
+async function fetchHistory(symbol: string, range: TimeRange): Promise<PriceHistoryPoint[]> {
+  const res = await fetch(`/api/stocks/history?${new URLSearchParams({ ticker: symbol, range })}`);
+  if (!res.ok) throw new Error(`Request failed (${res.status})`);
+  return (await res.json()).history ?? [];
 }
 
 interface StockDetailProps {
@@ -680,118 +223,73 @@ interface StockDetailProps {
   onBack?: () => void;
 }
 
+/** Render with `key={symbol}` so state resets when navigating between tickers. */
 export default function StockDetail({ symbol, onBack }: StockDetailProps) {
-  const [loading, setLoading] = useState(true);
-  const [data, setData] = useState<{ processed: ProcessedResult; history: PriceHistoryPoint[] } | null>(null);
-  const [rankings, setRankings] = useState<Record<string, string>>({});
-  const [rankingsLoading, setRankingsLoading] = useState(true);
+  const [data, setData] = useState<StockFetchResponse | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [universe, setUniverse] = useState<ProcessedResult[] | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [timeRange, setTimeRange] = useState<TimeRange>('1Y');
-  const [rangeHistory, setRangeHistory] = useState<Record<string, PriceHistoryPoint[]>>({});
-  const [historyLoading, setHistoryLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState('overview');
+  const [rangeHistory, setRangeHistory] = useState<Partial<Record<TimeRange, PriceHistoryPoint[]>>>({});
 
-  const fetchData = async (force = false) => {
-    if (force) setRefreshing(true);
-    else setLoading(true);
-    try {
-      const res = await fetch(`/api/stocks/fetch?ticker=${symbol}${force ? '&refresh=true' : ''}`);
-      if (res.ok) {
-        const json = await res.json();
-        setData(json);
-      }
-    } catch { /* ignore */ }
-    finally { setLoading(false); setRefreshing(false); }
-  };
-
-  const computeRankings = async () => {
-    if (!data) return;
-    setRankingsLoading(true);
-    try {
-      const res = await fetch('/api/stocks/process?preset=Overall');
-      if (!res.ok) return;
-      const { results } = (await res.json()) as { results: ProcessedResult[] };
-      const targetCap = data.processed.cap_category;
-      const targetSector = data.processed.metrics.Sector ?? 'N/A';
-      const capHeader = targetCap !== 'N/A' ? targetCap : 'Unknown';
-      const sectorHeader = targetSector !== 'N/A' ? targetSector : 'Unknown';
-      const newRankings: Record<string, string> = {};
-      for (const preset of ['Value', 'Growth', 'Momentum', 'Quality'] as const) {
-        const logic = PRESETS[preset];
-        const processed = results.map((r) => processStock(r.metrics, DEFAULT_WEIGHTS, DEFAULT_METRICS, logic));
-        processed.sort((a, b) => b.final_score - a.final_score);
-        const rankAll = processed.findIndex((p) => p.metrics.Ticker === symbol) + 1;
-        newRankings[`${preset}_All`] = rankAll > 0 ? `${rankAll}/${processed.length}` : 'N/A';
-        const filteredCap = processed.filter((p) => p.cap_category === targetCap);
-        if (filteredCap.length > 0) {
-          const rankCap = filteredCap.findIndex((p) => p.metrics.Ticker === symbol) + 1;
-          newRankings[`${preset}_${capHeader}`] = rankCap > 0 ? `${rankCap}/${filteredCap.length}` : 'N/A';
-        }
-        const filteredSector = processed.filter((p) => p.metrics.Sector === targetSector);
-        if (filteredSector.length > 0) {
-          const rankSector = filteredSector.findIndex((p) => p.metrics.Ticker === symbol) + 1;
-          newRankings[`${preset}_${sectorHeader}`] = rankSector > 0 ? `${rankSector}/${filteredSector.length}` : 'N/A';
-        }
-      }
-      setRankings(newRankings);
-    } catch { /* ignore */ }
-    finally { setRankingsLoading(false); }
-  };
-
-  useEffect(() => { fetchData(); }, [symbol]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { if (data) computeRankings(); }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Reset cache when symbol changes (and seed with the default 1Y from the fetch response).
   useEffect(() => {
-    setRangeHistory({});
+    let cancelled = false;
+    fetchStock(symbol)
+      .then((res) => { if (!cancelled) setData(res); })
+      .catch((err: Error) => { if (!cancelled) setError(err.message); });
+    return () => { cancelled = true; };
   }, [symbol]);
 
-  // When the default payload comes back, seed cached 1Y history so 1M/3M/6M/1Y
-  // don't re-fetch. 1D/1W/5Y/Max always fetch their own payload.
-  useEffect(() => {
-    if (data?.history && data.history.length > 0) {
-      setRangeHistory((prev) => {
-        if (prev['1Y']) return prev;
-        return { ...prev, '1Y': data.history };
-      });
+  const refresh = async () => {
+    setRefreshing(true);
+    try {
+      const res = await fetchStock(symbol, true);
+      setData(res);
+      setRangeHistory({});
+      if (res.cooldown) toast.info('Already up to date — refreshed within the last 15 minutes.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Refresh failed');
+    } finally {
+      setRefreshing(false);
     }
-  }, [data]);
+  };
 
-  // Fetch history whenever the user picks a range that isn't cached yet.
+  // Load every screened stock to rank this one against.
   useEffect(() => {
     if (!data) return;
-    if (rangeHistory[timeRange]) return;
-
     let cancelled = false;
-    const load = async () => {
-      setHistoryLoading(true);
-      try {
-        const res = await fetch(`/api/stocks/history?ticker=${symbol}&range=${timeRange}`);
-        if (!res.ok) throw new Error(`history ${res.status}`);
-        const { history } = (await res.json()) as { history: PriceHistoryPoint[] };
-        if (!cancelled) {
-          setRangeHistory((prev) => ({ ...prev, [timeRange]: history ?? [] }));
-        }
-      } catch {
-        if (!cancelled) {
-          // Fall back to filtering the 1Y data client-side so at least something renders.
-          setRangeHistory((prev) => ({
-            ...prev,
-            [timeRange]: filterDataByRange(data.history ?? [], timeRange),
-          }));
-        }
-      } finally {
-        if (!cancelled) setHistoryLoading(false);
-      }
-    };
-    load();
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [symbol, timeRange, data]);
+    fetch('/api/stocks/process?preset=Overall')
+      .then(async (res) => (res.ok ? (await res.json()).results : []))
+      .catch(() => [])
+      .then((results: ProcessedResult[]) => { if (!cancelled) setUniverse(results); });
+    return () => { cancelled = true; };
+  }, [data]);
 
-  if (loading) {
+  const rankings = useMemo(
+    () => (data && universe ? computeRankings(data.processed, universe) : null),
+    [data, universe]
+  );
+
+  // 1M–1Y are cut from the 1Y history that came with the stock. Everything else
+  // is fetched the first time it is selected.
+  const months = DAILY_RANGE_MONTHS[timeRange];
+  const chartData = months && data && data.history.length > 0
+    ? trimToMonths(data.history, months)
+    : rangeHistory[timeRange];
+  const needsHistory = data !== null && chartData === undefined;
+
+  useEffect(() => {
+    if (!needsHistory) return;
+    let cancelled = false;
+    fetchHistory(symbol, timeRange)
+      .catch(() => [])
+      .then((history) => {
+        if (!cancelled) setRangeHistory((prev) => ({ ...prev, [timeRange]: history }));
+      });
+    return () => { cancelled = true; };
+  }, [symbol, timeRange, needsHistory]);
+
+  if (!data && !error) {
     return (
       <div className="space-y-6">
         <Skeleton className="h-20 w-full" />
@@ -807,6 +305,7 @@ export default function StockDetail({ symbol, onBack }: StockDetailProps) {
     return (
       <div className="flex flex-col items-center justify-center py-20">
         <p className="text-lg text-muted-foreground">Could not load data for {symbol}</p>
+        <p className="mt-1 text-sm text-muted-foreground/70">{error}</p>
         {onBack && (
           <Button variant="outline" className="mt-4" onClick={onBack}>Go Back</Button>
         )}
@@ -814,23 +313,21 @@ export default function StockDetail({ symbol, onBack }: StockDetailProps) {
     );
   }
 
-  const { processed, history } = data;
+  const { processed } = data;
   const m = processed.metrics;
-  const price = getFloat(m, 'Current Price');
-  const high52 = getFloat(m, '52W High');
-  const low52 = getFloat(m, '52W Low');
-  const marketCap = m['Market Cap'] !== 'N/A' ? formatLarge(Number(m['Market Cap'])) : '—';
-  const pe = m['P/E'] !== 'N/A' ? Number(m['P/E']).toFixed(1) : '—';
-  const fpe = m['Forward P/E'] !== 'N/A' ? Number(m['Forward P/E']).toFixed(1) : '—';
-  const peg = m.PEG !== 'N/A' ? Number(m.PEG).toFixed(2) : '—';
-  const divYield = m['Dividend Yield'] !== 'N/A' ? `${Number(m['Dividend Yield']).toFixed(2)}%` : '—';
-  const beta = m.Beta !== 'N/A' ? Number(m.Beta).toFixed(2) : '—';
-  const ev = m.EV !== 'N/A' ? formatLarge(Number(m.EV)) : '—';
-  const volume = m['Average Volume'] !== 'N/A' ? formatLarge(Number(m['Average Volume'])) : '—';
-  const rangeWidth = high52 - low52 > 0 ? ((price - low52) / (high52 - low52)) * 100 : 50;
-
-  const pctFromHigh = high52 > 0 ? ((price - high52) / high52 * 100) : 0;
-  const isUp = pctFromHigh >= 0;
+  const price = m['Current Price'];
+  const high52 = m['52W High'];
+  const low52 = m['52W Low'];
+  const target = m['Target Price'];
+  const rangePct = price !== null && high52 !== null && low52 !== null && high52 > low52
+    ? ((price - low52) / (high52 - low52)) * 100
+    : null;
+  const pctFromHigh = price !== null && high52 !== null && high52 > 0
+    ? ((price - high52) / high52) * 100
+    : null;
+  const upside = target !== null && price !== null && price > 0
+    ? ((target - price) / price) * 100
+    : null;
 
   return (
     <div className="space-y-6">
@@ -841,24 +338,29 @@ export default function StockDetail({ symbol, onBack }: StockDetailProps) {
             <div>
               <div className="flex items-center gap-2 flex-wrap">
                 <h1 className="text-2xl font-bold tracking-tight">{m.Ticker}</h1>
-                <span className="text-lg text-muted-foreground font-medium truncate max-w-[250px]">{m['Company Name']}</span>
+                <span className="text-lg text-muted-foreground font-medium truncate max-w-[250px]">{m['Company Name'] ?? EMPTY}</span>
               </div>
               <div className="flex items-center gap-2 mt-1 flex-wrap">
-                <span className="text-2xl font-bold tabular-nums">${price.toFixed(2)}</span>
-                <span className={`flex items-center text-sm font-semibold ${isUp ? 'text-emerald-400' : 'text-red-400'}`}>
-                  {isUp ? <ArrowUpRight className="h-4 w-4" /> : <ArrowDownRight className="h-4 w-4" />}
-                  {Math.abs(pctFromHigh).toFixed(2)}% from 52w high
-                </span>
+                <span className="text-2xl font-bold tabular-nums">{formatMoney(price)}</span>
+                {pctFromHigh !== null && (
+                  <span className={`flex items-center text-sm font-semibold ${pctFromHigh >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                    {pctFromHigh >= 0 ? <ArrowUpRight className="h-4 w-4" /> : <ArrowDownRight className="h-4 w-4" />}
+                    {Math.abs(pctFromHigh).toFixed(2)}% {pctFromHigh >= 0 ? 'above' : 'below'} 52w high
+                  </span>
+                )}
+              </div>
+              <div className="mt-1.5">
+                <DataFreshness timestamp={m.fetch_timestamp} stale={data.stale} />
               </div>
             </div>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
             <Badge variant="secondary" className="text-xs">{processed.cap_category}</Badge>
-            {m.Sector !== 'N/A' && <Badge variant="outline" className="text-xs">{m.Sector}</Badge>}
-            {m.Industry !== 'N/A' && <Badge variant="outline" className="text-xs opacity-70">{m.Industry}</Badge>}
-            <span className="text-xs text-muted-foreground">MC: {marketCap}</span>
+            {m.Sector && <Badge variant="outline" className="text-xs">{m.Sector}</Badge>}
+            {m.Industry && <Badge variant="outline" className="text-xs opacity-70">{m.Industry}</Badge>}
+            <span className="text-xs text-muted-foreground">MC: {formatLarge(m['Market Cap'])}</span>
             <PinButton symbol={m.Ticker} size="sm" />
-            <Button variant="outline" size="sm" onClick={() => fetchData(true)} disabled={refreshing}>
+            <Button variant="outline" size="sm" onClick={refresh} disabled={refreshing}>
               {refreshing ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <RefreshCw className="mr-1 h-3 w-3" />}
               Refresh
             </Button>
@@ -872,7 +374,7 @@ export default function StockDetail({ symbol, onBack }: StockDetailProps) {
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-sm font-semibold text-muted-foreground flex items-center gap-2">
               Price History
-              {historyLoading && <Loader2 className="h-3 w-3 animate-spin text-muted-foreground" />}
+              {needsHistory && <Loader2 className="h-3 w-3 animate-spin text-muted-foreground" />}
             </h2>
             <div className="flex flex-wrap gap-1">
               {TIME_RANGES.map((r) => (
@@ -890,46 +392,37 @@ export default function StockDetail({ symbol, onBack }: StockDetailProps) {
               ))}
             </div>
           </div>
-          <PriceChart
-            data={rangeHistory[timeRange] ?? filterDataByRange(history, timeRange)}
-            range={timeRange}
-          />
+          {chartData
+            ? <PriceChart data={chartData} range={timeRange} />
+            : <Skeleton className="h-[380px] w-full" />}
         </CardContent>
       </Card>
 
       {/* Key Stats Bar */}
       <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 xl:grid-cols-10 gap-2">
-        <StatCard label="Price" value={`$${price.toFixed(2)}`} />
-        <StatCard label="Volume" value={volume} />
-        <StatCard label="52w High" value={`$${high52.toFixed(2)}`} />
-        <StatCard label="52w Low" value={`$${low52.toFixed(2)}`} />
-        <StatCard label="P/E" value={pe} />
-        <StatCard label="Fwd P/E" value={fpe} />
-        <StatCard label="PEG" value={peg} />
-        <StatCard label="Div Yield" value={divYield} />
-        <StatCard label="Beta" value={beta} />
-        <StatCard label="EV" value={ev} />
+        <StatCard label="Price" value={formatMoney(price)} />
+        <StatCard label="Volume" value={formatLarge(m['Average Volume'])} />
+        <StatCard label="52w High" value={formatMoney(high52)} />
+        <StatCard label="52w Low" value={formatMoney(low52)} />
+        <StatCard label="P/E" value={formatNumber(m['P/E'], 1)} />
+        <StatCard label="Fwd P/E" value={formatNumber(m['Forward P/E'], 1)} />
+        <StatCard label="PEG" value={formatNumber(m.PEG)} />
+        <StatCard label="Div Yield" value={formatPercent(m['Dividend Yield'])} />
+        <StatCard label="Beta" value={formatNumber(m.Beta)} />
+        <StatCard label="EV" value={formatLarge(m.EV)} />
       </div>
 
       {/* Two-Column Layout */}
       <div className="grid gap-6 lg:grid-cols-[1fr_320px]">
         {/* Left Column - Tabs */}
         <div>
-          <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
+          <Tabs defaultValue="overview" className="w-full">
             <TabsList className="w-full justify-start flex-wrap h-auto gap-1 bg-transparent p-0 border-b border-border/30 rounded-none">
               <TabsTrigger value="overview" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent">Overview</TabsTrigger>
               <TabsTrigger value="ratios" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent">Ratios</TabsTrigger>
               <TabsTrigger value="growth" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent">Growth & Momentum</TabsTrigger>
               <TabsTrigger value="flags" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent">Flags</TabsTrigger>
               <TabsTrigger value="rankings" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent">Rankings</TabsTrigger>
-              <TabsTrigger value="ai" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent">
-                <Sparkles className="mr-1 h-3 w-3 text-primary" />
-                AI Analysis
-              </TabsTrigger>
-              <TabsTrigger value="news" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent">
-                <Newspaper className="mr-1 h-3 w-3 text-primary" />
-                News
-              </TabsTrigger>
             </TabsList>
 
             {/* Overview Tab */}
@@ -937,17 +430,19 @@ export default function StockDetail({ symbol, onBack }: StockDetailProps) {
               <Card className="border-border/30 bg-card/30">
                 <CardContent className="p-4">
                   <div className="flex items-center justify-between text-xs text-muted-foreground mb-1">
-                    <span>${low52.toFixed(2)}</span>
+                    <span>{formatMoney(low52)}</span>
                     <span>52-Week Range</span>
-                    <span>${high52.toFixed(2)}</span>
+                    <span>{formatMoney(high52)}</span>
                   </div>
                   <div className="h-2 rounded-full bg-secondary">
-                    <div
-                      className="relative h-full rounded-full bg-gradient-to-r from-red-500 via-amber-500 to-emerald-500"
-                      style={{ width: `${Math.max(2, Math.min(98, rangeWidth))}%` }}
-                    >
-                      <div className="absolute -right-1 -top-0.5 h-3 w-3 rounded-full border-2 border-background bg-white" />
-                    </div>
+                    {rangePct !== null && (
+                      <div
+                        className="relative h-full rounded-full bg-gradient-to-r from-red-500 via-amber-500 to-emerald-500"
+                        style={{ width: `${Math.max(2, Math.min(98, rangePct))}%` }}
+                      >
+                        <div className="absolute -right-1 -top-0.5 h-3 w-3 rounded-full border-2 border-background bg-white" />
+                      </div>
+                    )}
                   </div>
                 </CardContent>
               </Card>
@@ -958,32 +453,28 @@ export default function StockDetail({ symbol, onBack }: StockDetailProps) {
                   <div className="grid grid-cols-3 gap-4 text-center">
                     <div>
                       <p className="text-xs text-muted-foreground">Rating</p>
-                      <p className="text-sm font-bold">{m['Analyst Rating'] !== 'N/A' ? String(m['Analyst Rating']).toUpperCase() : '—'}</p>
+                      <p className="text-sm font-bold">{m['Analyst Rating']?.replace(/_/g, ' ').toUpperCase() ?? EMPTY}</p>
                     </div>
                     <div>
                       <p className="text-xs text-muted-foreground">Sentiment</p>
                       <p className={`text-sm font-bold ${m.Sentiment === 'Bullish' ? 'text-emerald-400' : m.Sentiment === 'Bearish' ? 'text-red-400' : ''}`}>
-                        {m.Sentiment !== 'N/A' ? m.Sentiment : '—'}
+                        {m.Sentiment ?? EMPTY}
                       </p>
                     </div>
                     <div>
                       <p className="text-xs text-muted-foreground">Target Price</p>
                       <p className="text-sm font-bold tabular-nums">
-                        {m['Target Price'] !== 'N/A' ? `$${Number(m['Target Price']).toFixed(2)}` : '—'}
+                        {formatMoney(target)}
                       </p>
-                      {m['Target Price'] !== 'N/A' && price > 0 && (
-                        <p className={`text-[10px] ${Number(m['Target Price']) > price ? 'text-emerald-400' : 'text-red-400'}`}>
-                          {((Number(m['Target Price']) - price) / price * 100).toFixed(1)}% upside
+                      {upside !== null && (
+                        <p className={`text-[10px] ${upside >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                          {Math.abs(upside).toFixed(1)}% {upside >= 0 ? 'upside' : 'downside'}
                         </p>
                       )}
                     </div>
                   </div>
                 </CardContent>
               </Card>
-
-              <AiSnapshot symbol={symbol} onViewFull={() => setActiveTab('ai')} />
-
-              <StockNewsOverviewCard symbol={symbol} onViewFull={() => setActiveTab('news')} />
 
               <div>
                 <h3 className="text-sm font-semibold mb-3 flex items-center gap-2">
@@ -1009,42 +500,42 @@ export default function StockDetail({ symbol, onBack }: StockDetailProps) {
                 <Card className="border-border/30 bg-card/30">
                   <CardHeader className="pb-2"><CardTitle className="text-sm">Valuation</CardTitle></CardHeader>
                   <CardContent>
-                    <MetricRow label="P/E Ratio" value={m['P/E']} />
-                    <MetricRow label="Forward P/E" value={m['Forward P/E']} />
-                    <MetricRow label="P/B Ratio" value={m['P/B']} />
-                    <MetricRow label="PEG Ratio" value={m.PEG} />
-                    <MetricRow label="P/FCF" value={m['P/FCF']} />
-                    <MetricRow label="EV" value={m.EV !== 'N/A' ? formatLarge(Number(m.EV)) : 'N/A'} />
-                    <MetricRow label="Market Cap" value={m['Market Cap'] !== 'N/A' ? formatLarge(Number(m['Market Cap'])) : 'N/A'} />
+                    <MetricRow label="P/E Ratio" value={formatNumber(m['P/E'])} />
+                    <MetricRow label="Forward P/E" value={formatNumber(m['Forward P/E'])} />
+                    <MetricRow label="P/B Ratio" value={formatNumber(m['P/B'])} />
+                    <MetricRow label="PEG Ratio" value={formatNumber(m.PEG)} />
+                    <MetricRow label="P/FCF" value={formatNumber(m['P/FCF'])} />
+                    <MetricRow label="EV" value={formatLarge(m.EV)} />
+                    <MetricRow label="Market Cap" value={formatLarge(m['Market Cap'])} />
                   </CardContent>
                 </Card>
                 <Card className="border-border/30 bg-card/30">
                   <CardHeader className="pb-2"><CardTitle className="text-sm">Profitability</CardTitle></CardHeader>
                   <CardContent>
-                    <MetricRow label="ROE" value={m.ROE} suffix="%" />
-                    <MetricRow label="Gross Margin" value={m['Gross Margin']} suffix="%" />
-                    <MetricRow label="Net Profit Margin" value={m['Net Profit Margin']} suffix="%" />
-                    <MetricRow label="FCF/EV" value={m['FCF % EV TTM']} suffix="%" />
-                    <MetricRow label="EBITDA/EV" value={m['EBITDA % EV TTM']} suffix="%" />
+                    <MetricRow label="ROE" value={formatPercent(m.ROE)} />
+                    <MetricRow label="Gross Margin" value={formatPercent(m['Gross Margin'])} />
+                    <MetricRow label="Net Profit Margin" value={formatPercent(m['Net Profit Margin'])} />
+                    <MetricRow label="FCF/EV" value={formatPercent(m['FCF % EV TTM'])} />
+                    <MetricRow label="EBITDA/EV" value={formatPercent(m['EBITDA % EV TTM'])} />
                   </CardContent>
                 </Card>
                 <Card className="border-border/30 bg-card/30">
                   <CardHeader className="pb-2"><CardTitle className="text-sm">Balance Sheet</CardTitle></CardHeader>
                   <CardContent>
-                    <MetricRow label="D/E Ratio" value={m['D/E']} />
-                    <MetricRow label="Total Cash" value={m['Total Cash'] !== 'N/A' ? formatLarge(Number(m['Total Cash'])) : 'N/A'} />
-                    <MetricRow label="Total Debt" value={m['Total Debt'] !== 'N/A' ? formatLarge(Number(m['Total Debt'])) : 'N/A'} />
-                    <MetricRow label="FCF" value={m['FCF Actual'] !== 'N/A' ? formatLarge(Number(m['FCF Actual'])) : 'N/A'} />
-                    <MetricRow label="EBITDA" value={m['EBITDA Actual'] !== 'N/A' ? formatLarge(Number(m['EBITDA Actual'])) : 'N/A'} />
+                    <MetricRow label="D/E Ratio" value={formatNumber(m['D/E'])} />
+                    <MetricRow label="Total Cash" value={formatLarge(m['Total Cash'])} />
+                    <MetricRow label="Total Debt" value={formatLarge(m['Total Debt'])} />
+                    <MetricRow label="FCF" value={formatLarge(m['FCF Actual'])} />
+                    <MetricRow label="EBITDA" value={formatLarge(m['EBITDA Actual'])} />
                   </CardContent>
                 </Card>
                 <Card className="border-border/30 bg-card/30">
                   <CardHeader className="pb-2"><CardTitle className="text-sm">Liquidity & Leverage</CardTitle></CardHeader>
                   <CardContent>
-                    <MetricRow label="D/E" value={m['D/E']} />
-                    <MetricRow label="FCF % EV" value={m['FCF % EV TTM']} suffix="%" />
-                    <MetricRow label="EBITDA % EV" value={m['EBITDA % EV TTM']} suffix="%" />
-                    <MetricRow label="Beta" value={m.Beta} />
+                    <MetricRow label="D/E" value={formatNumber(m['D/E'])} />
+                    <MetricRow label="FCF % EV" value={formatPercent(m['FCF % EV TTM'])} />
+                    <MetricRow label="EBITDA % EV" value={formatPercent(m['EBITDA % EV TTM'])} />
+                    <MetricRow label="Beta" value={formatNumber(m.Beta)} />
                   </CardContent>
                 </Card>
               </div>
@@ -1056,22 +547,22 @@ export default function StockDetail({ symbol, onBack }: StockDetailProps) {
                 <Card className="border-border/30 bg-card/30">
                   <CardHeader className="pb-2"><CardTitle className="text-sm">Growth Rates</CardTitle></CardHeader>
                   <CardContent>
-                    <MetricRow label="Revenue Growth" value={m['Revenue Growth']} suffix="%" />
-                    <MetricRow label="Earnings Growth" value={m['Earnings Growth']} suffix="%" />
-                    <MetricRow label="PEG Ratio" value={m.PEG} />
-                    <MetricRow label="Forward P/E" value={m['Forward P/E']} />
+                    <MetricRow label="Revenue Growth" value={formatPercent(m['Revenue Growth'])} />
+                    <MetricRow label="Earnings Growth" value={formatPercent(m['Earnings Growth'])} />
+                    <MetricRow label="PEG Ratio" value={formatNumber(m.PEG)} />
+                    <MetricRow label="Forward P/E" value={formatNumber(m['Forward P/E'])} />
                   </CardContent>
                 </Card>
                 <Card className="border-border/30 bg-card/30">
                   <CardHeader className="pb-2"><CardTitle className="text-sm">Momentum & Technical</CardTitle></CardHeader>
                   <CardContent>
-                    <MetricRow label="RSI" value={m.RSI} />
-                    <MetricRow label="Beta" value={m.Beta} />
-                    <MetricRow label="52W High" value={m['52W High'] !== 'N/A' ? `$${Number(m['52W High']).toFixed(2)}` : 'N/A'} />
-                    <MetricRow label="52W Low" value={m['52W Low'] !== 'N/A' ? `$${Number(m['52W Low']).toFixed(2)}` : 'N/A'} />
-                    <MetricRow label="% from 52W High" value={high52 > 0 ? `${((price - high52) / high52 * 100).toFixed(1)}%` : 'N/A'} />
-                    <MetricRow label="Avg Volume" value={m['Average Volume'] !== 'N/A' ? formatLarge(Number(m['Average Volume'])) : 'N/A'} />
-                    <MetricRow label="Dividend Yield" value={m['Dividend Yield']} suffix="%" />
+                    <MetricRow label="RSI" value={formatNumber(m.RSI)} />
+                    <MetricRow label="Beta" value={formatNumber(m.Beta)} />
+                    <MetricRow label="52W High" value={formatMoney(m['52W High'])} />
+                    <MetricRow label="52W Low" value={formatMoney(m['52W Low'])} />
+                    <MetricRow label="% from 52W High" value={formatPercent(pctFromHigh, 1)} />
+                    <MetricRow label="Avg Volume" value={formatLarge(m['Average Volume'])} />
+                    <MetricRow label="Dividend Yield" value={formatPercent(m['Dividend Yield'])} />
                   </CardContent>
                 </Card>
               </div>
@@ -1129,16 +620,6 @@ export default function StockDetail({ symbol, onBack }: StockDetailProps) {
               )}
             </TabsContent>
 
-            {/* AI Analysis Tab */}
-            <TabsContent value="ai" className="mt-4">
-              <AiAnalysisPanel symbol={symbol} />
-            </TabsContent>
-
-            {/* News Tab */}
-            <TabsContent value="news" className="mt-4">
-              <StockNewsPanel symbol={symbol} />
-            </TabsContent>
-
             {/* Rankings Tab */}
             <TabsContent value="rankings" className="mt-4">
               <Card className="border-border/30 bg-card/30">
@@ -1146,7 +627,7 @@ export default function StockDetail({ symbol, onBack }: StockDetailProps) {
                   <CardTitle className="text-sm">Rankings by Preset Strategy</CardTitle>
                 </CardHeader>
                 <CardContent>
-                  {rankingsLoading ? (
+                  {!rankings ? (
                     <div className="space-y-2">
                       {Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-8 w-full" />)}
                     </div>
@@ -1182,11 +663,11 @@ export default function StockDetail({ symbol, onBack }: StockDetailProps) {
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-1">
-              <MetricRow label="Beta" value={m.Beta} />
-              <MetricRow label="D/E Ratio" value={m['D/E']} />
-              <MetricRow label="RSI" value={m.RSI} />
-              <MetricRow label="% from 52w High" value={high52 > 0 ? `${((price - high52) / high52 * 100).toFixed(1)}%` : 'N/A'} />
-              <MetricRow label="Dividend Yield" value={m['Dividend Yield']} suffix="%" />
+              <MetricRow label="Beta" value={formatNumber(m.Beta)} />
+              <MetricRow label="D/E Ratio" value={formatNumber(m['D/E'])} />
+              <MetricRow label="RSI" value={formatNumber(m.RSI)} />
+              <MetricRow label="% from 52w High" value={formatPercent(pctFromHigh, 1)} />
+              <MetricRow label="Dividend Yield" value={formatPercent(m['Dividend Yield'])} />
             </CardContent>
           </Card>
 
@@ -1199,6 +680,12 @@ export default function StockDetail({ symbol, onBack }: StockDetailProps) {
             </CardHeader>
             <CardContent>
               <div className="space-y-2">
+                <div className="flex justify-between text-xs">
+                  <span className="text-muted-foreground">Data Coverage</span>
+                  <span className="font-medium tabular-nums">
+                    {processed.data_coverage.available}/{processed.data_coverage.total} metrics
+                  </span>
+                </div>
                 <div className="flex justify-between text-xs">
                   <span className="text-muted-foreground">Base Score</span>
                   <span className="font-medium tabular-nums">{processed.base_score.toFixed(1)}</span>

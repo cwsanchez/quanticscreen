@@ -3,7 +3,122 @@ import type { StockMetrics, PriceHistoryPoint } from '@/types';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-const yahooFinance = new YahooFinance();
+const yahooFinance = new YahooFinance({ suppressNotices: ['yahooSurvey'] });
+
+export function isValidTicker(ticker: string): boolean {
+  return /^[A-Z0-9^.-]{1,12}$/.test(ticker.trim().toUpperCase());
+}
+
+function finite(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function positive(value: unknown): number | null {
+  const n = finite(value);
+  return n !== null && n > 0 ? n : null;
+}
+
+function percent(value: unknown): number | null {
+  const n = finite(value);
+  return n === null ? null : n * 100;
+}
+
+/** Returns numerator / denominator, or null unless both are known and the denominator is > 0. */
+function ratio(numerator: number | null, denominator: number | null): number | null {
+  return numerator !== null && denominator !== null && denominator > 0
+    ? numerator / denominator
+    : null;
+}
+
+/** Yahoo's recommendationMean runs from 1.0 (Strong Buy) to 5.0 (Strong Sell). */
+export function getAnalystSentiment(mean: number | null): string | null {
+  if (mean === null || !Number.isFinite(mean) || mean < 1) return null;
+  if (mean <= 2.2) return 'Bullish';
+  if (mean <= 3.2) return 'Neutral';
+  return 'Bearish';
+}
+
+/** Maps a raw Yahoo `quoteSummary` payload to our metrics. Missing values are `null`. */
+export function mapQuoteToMetrics(
+  ticker: string,
+  quote: any,
+  rsi: number | null
+): StockMetrics {
+  const price = quote.price ?? {};
+  const summary = quote.summaryDetail ?? {};
+  const keyStats = quote.defaultKeyStatistics ?? {};
+  const financial = quote.financialData ?? {};
+  const profile = quote.assetProfile ?? {};
+
+  // Yahoo returns the security type on the `price` module (`EQUITY`, `ETF`,
+  // `MUTUALFUND`, `INDEX`, etc.). We use this to keep ETFs/funds out of the
+  // fundamental screener while still allowing search + detail pages.
+  const quoteType =
+    typeof price.quoteType === 'string' ? price.quoteType.toUpperCase() : 'EQUITY';
+
+  const currentPrice = positive(price.regularMarketPrice);
+  const marketCap = positive(price.marketCap);
+  const ev = finite(keyStats.enterpriseValue);
+  const freeCashflow = finite(financial.freeCashflow);
+  const ebitda = finite(financial.ebitda);
+
+  // Loss-making companies have no meaningful P/E, so never derive one from EPS <= 0.
+  const pe =
+    positive(summary.trailingPE) ?? ratio(currentPrice, positive(keyStats.trailingEps));
+
+  const pb =
+    finite(summary.priceToBook) ??
+    finite(keyStats.priceToBook) ??
+    ratio(currentPrice, positive(keyStats.bookValue));
+
+  const reportedPeg = finite(keyStats.pegRatio);
+  const peg =
+    reportedPeg !== null
+      ? positive(reportedPeg)
+      : ratio(pe, percent(keyStats.earningsQuarterlyGrowth));
+
+  const debtToEquity = finite(financial.debtToEquity);
+  const analystMean = finite(financial.recommendationMean);
+
+  return {
+    Ticker: ticker,
+    'Company Name': price.longName ?? price.shortName ?? null,
+    Industry: profile.industry ?? null,
+    Sector: profile.sector ?? null,
+    quoteType,
+    'P/E': pe,
+    ROE: percent(financial.returnOnEquity),
+    'D/E': debtToEquity === null ? null : debtToEquity / 100,
+    'P/B': pb,
+    PEG: peg,
+    'Gross Margin': percent(financial.grossMargins),
+    'Net Profit Margin': percent(financial.profitMargins),
+    'FCF % EV TTM': percent(ratio(freeCashflow, ev)),
+    'EBITDA % EV TTM': percent(ratio(ebitda, ev)),
+    'Current Price': currentPrice,
+    '52W High': finite(summary.fiftyTwoWeekHigh),
+    '52W Low': finite(summary.fiftyTwoWeekLow),
+    'Market Cap': marketCap,
+    EV: ev,
+    'Total Cash': finite(financial.totalCash),
+    'Total Debt': finite(financial.totalDebt),
+    'FCF Actual': freeCashflow,
+    'EBITDA Actual': ebitda,
+    'P/FCF': ratio(marketCap, freeCashflow),
+    Beta: finite(summary.beta),
+    'Dividend Yield': percent(summary.dividendYield),
+    'Average Volume': finite(price.averageDailyVolume3Month) ?? finite(summary.averageVolume),
+    RSI: rsi,
+    'Revenue Growth': percent(financial.revenueGrowth),
+    'Earnings Growth': percent(financial.earningsGrowth),
+    'Forward P/E': finite(summary.forwardPE),
+    'Analyst Rating': financial.recommendationKey ?? null,
+    'Analyst Mean': analystMean,
+    'Target Price': finite(financial.targetMeanPrice),
+    Sentiment: getAnalystSentiment(analystMean),
+    fetch_timestamp: new Date().toISOString(),
+  };
+}
 
 export async function fetchStockMetrics(
   ticker: string
@@ -20,89 +135,7 @@ export async function fetchStockMetrics(
         ],
       });
 
-      const price = quote.price ?? {};
-      const summary = quote.summaryDetail ?? {};
-      const keyStats = quote.defaultKeyStatistics ?? {};
-      const financial = quote.financialData ?? {};
-      const profile = quote.assetProfile ?? {};
-
-      // Yahoo returns the security type on the `price` module (`EQUITY`, `ETF`,
-      // `MUTUALFUND`, `INDEX`, etc.). We use this to keep ETFs/funds out of the
-      // fundamental screener while still allowing search + detail pages.
-      const quoteType =
-        typeof price.quoteType === 'string'
-          ? price.quoteType.toUpperCase()
-          : 'EQUITY';
-
-      const marketCap = price.marketCap ?? null;
-      const freeCashflow = financial.freeCashflow ?? null;
-      const ev = keyStats.enterpriseValue ?? null;
-      const ebitda = financial.ebitda ?? null;
-
-      let pe: number | 'N/A' = summary.trailingPE ?? 'N/A';
-      if (pe === 'N/A') {
-        const trailingEps = price.regularMarketPrice && marketCap
-          ? marketCap / price.regularMarketPrice
-          : null;
-        if (trailingEps && trailingEps !== 0 && marketCap) {
-          pe = marketCap / trailingEps;
-        }
-      }
-
-      let peg: number | 'N/A' = keyStats.pegRatio ?? 'N/A';
-      if (peg === 'N/A') {
-        const peForPeg = summary.trailingPE ?? summary.forwardPE ?? null;
-        const growth = keyStats.earningsQuarterlyGrowth ?? 0;
-        if (peForPeg && growth > 0) {
-          peg = peForPeg / (growth * 100);
-        }
-      }
-
-      let pFcf: number | 'N/A' = 'N/A';
-      if (freeCashflow && freeCashflow > 0 && marketCap && marketCap > 0) {
-        pFcf = marketCap / freeCashflow;
-      }
-
-      const roe = financial.returnOnEquity != null
-        ? financial.returnOnEquity * 100
-        : 'N/A';
-      const deRaw = financial.debtToEquity;
-      const de = deRaw != null ? deRaw / 100 : 'N/A';
-
-      const grossMargins = financial.grossMargins != null
-        ? financial.grossMargins * 100
-        : 'N/A';
-      const profitMargins = financial.profitMargins != null
-        ? financial.profitMargins * 100
-        : 'N/A';
-
-      const fcfEv =
-        freeCashflow && ev ? (freeCashflow / ev) * 100 : 'N/A';
-      const ebitdaEv = ebitda && ev ? (ebitda / ev) * 100 : 'N/A';
-
-      const dividendYield = summary.dividendYield != null
-        ? summary.dividendYield * 100
-        : 'N/A';
-
-      const revenueGrowth = financial.revenueGrowth != null
-        ? financial.revenueGrowth * 100
-        : 'N/A';
-      const earningsGrowth = financial.earningsGrowth != null
-        ? financial.earningsGrowth * 100
-        : 'N/A';
-
-      const analystRating = financial.recommendationKey ?? 'N/A';
-      const analystMean = financial.recommendationMean ?? 'N/A';
-      const targetPrice = financial.targetMeanPrice ?? 'N/A';
-
-      let sentiment: string | 'N/A' = 'N/A';
-      if (typeof analystMean === 'number') {
-        if (analystMean <= 2) sentiment = 'Bullish';
-        else if (analystMean === 3) sentiment = 'Neutral';
-        else sentiment = 'Bearish';
-      }
-
-      let rsi: number | 'N/A' = 'N/A';
+      let rsi: number | null = null;
       try {
         const hist: any = await yahooFinance.chart(ticker, {
           period1: new Date(Date.now() - 45 * 24 * 60 * 60 * 1000)
@@ -137,45 +170,7 @@ export async function fetchStockMetrics(
         // RSI calculation failed
       }
 
-      const metrics: StockMetrics = {
-        Ticker: ticker,
-        'Company Name': price.longName ?? price.shortName ?? 'N/A',
-        Industry: profile.industry ?? 'N/A',
-        Sector: profile.sector ?? 'N/A',
-        quoteType,
-        'P/E': pe,
-        ROE: roe,
-        'D/E': de,
-        'P/B': summary.priceToBook ?? 'N/A',
-        PEG: peg,
-        'Gross Margin': grossMargins,
-        'Net Profit Margin': profitMargins,
-        'FCF % EV TTM': fcfEv,
-        'EBITDA % EV TTM': ebitdaEv,
-        'Current Price': price.regularMarketPrice ?? 'N/A',
-        '52W High': summary.fiftyTwoWeekHigh ?? 'N/A',
-        '52W Low': summary.fiftyTwoWeekLow ?? 'N/A',
-        'Market Cap': marketCap ?? 'N/A',
-        EV: ev ?? 'N/A',
-        'Total Cash': financial.totalCash ?? 'N/A',
-        'Total Debt': financial.totalDebt ?? 'N/A',
-        'FCF Actual': freeCashflow ?? 'N/A',
-        'EBITDA Actual': ebitda ?? 'N/A',
-        'P/FCF': pFcf,
-        Beta: summary.beta ?? 'N/A',
-        'Dividend Yield': dividendYield,
-        'Average Volume': price.averageDailyVolume3Month ?? summary.averageVolume ?? 'N/A',
-        RSI: rsi,
-        'Revenue Growth': revenueGrowth,
-        'Earnings Growth': earningsGrowth,
-        'Forward P/E': summary.forwardPE ?? 'N/A',
-        'Analyst Rating': analystRating,
-        'Analyst Mean': analystMean,
-        'Target Price': targetPrice,
-        Sentiment: sentiment,
-      };
-
-      return metrics;
+      return mapQuoteToMetrics(ticker, quote, rsi);
     } catch (err) {
       console.error(`Attempt ${attempt + 1} failed for ${ticker}:`, err);
       if (attempt < 1) {

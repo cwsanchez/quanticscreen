@@ -10,6 +10,13 @@ export const CACHE_TTL_MS = CACHE_REVALIDATE_SECONDS * 1000;
 export const REFRESH_COOLDOWN_MS = 15 * 60 * 1000; // 15 minutes
 export const UNIVERSE_CONCURRENCY = 8;
 
+/**
+ * Part of the universe cache key, derived from the universe contents. Vercel's Data
+ * Cache survives deployments, so without this a changed universe would keep serving
+ * the previous ticker list until the 24-hour revalidation.
+ */
+export const UNIVERSE_CACHE_VERSION = `${UNIVERSE_TICKERS.length}-${UNIVERSE_TICKERS.join(',')}`;
+
 /** Ranges that can be served by trimming the cached 1-year daily history. */
 export const CACHED_RANGE_DAYS: Record<string, number> = {
   '1M': 31,
@@ -262,7 +269,7 @@ async function fetchTickersConcurrently(
 export async function getUniverseMetrics(): Promise<StockMetrics[]> {
   try {
     const { value } = await runCached(
-      ['universe-metrics'],
+      ['universe-metrics', UNIVERSE_CACHE_VERSION],
       [CACHE_TAGS.UNIVERSE_METRICS],
       CACHE_REVALIDATE_SECONDS,
       async () => {
@@ -551,7 +558,7 @@ export async function warmUniverseCache(
     lastKnownUniverse = equities;
     pendingWarmUniverse = { metrics: equities, warmedAt: nowMs };
     setFallbackEntry(
-      ['universe-metrics'],
+      ['universe-metrics', UNIVERSE_CACHE_VERSION],
       [CACHE_TAGS.UNIVERSE_METRICS],
       equities,
       CACHE_REVALIDATE_SECONDS,

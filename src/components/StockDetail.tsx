@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
 import {
   TrendingUp,
@@ -10,6 +11,7 @@ import {
   BarChart3,
   ArrowUpRight,
   ArrowDownRight,
+  ShieldCheck,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -20,9 +22,19 @@ import { NEGATIVE_FLAGS } from '@/lib/processor';
 import { computeRankings, getRankingCategories, RANKING_PRESETS } from '@/lib/rankings';
 import { EMPTY, formatLarge, formatMoney, formatNumber, formatPercent } from '@/lib/format';
 import { DataFreshness } from '@/components/DataFreshness';
+import { DataHealthPanel } from '@/components/DataHealthPanel';
 import { FactorPanel } from '@/components/FactorPanel';
+import { FundamentalsCharts } from '@/components/FundamentalsCharts';
 import { PinButton } from '@/components/WatchlistSidebar';
-import type { ProcessedResult, PriceHistoryPoint, Rankings, StockFetchResponse } from '@/types';
+import { buildStockDataHealth } from '@/lib/data-health';
+import type {
+  ProcessedResult,
+  PriceHistoryPoint,
+  Rankings,
+  StockFetchResponse,
+  StockFundamentals,
+  StockFundamentalsResponse,
+} from '@/types';
 import { toast } from 'sonner';
 import {
   ResponsiveContainer,
@@ -201,6 +213,13 @@ async function fetchHistory(symbol: string, range: TimeRange): Promise<PriceHist
   return (await res.json()).history ?? [];
 }
 
+async function fetchFundamentals(symbol: string): Promise<StockFundamentals | null> {
+  const res = await fetch(`/api/stocks/fundamentals?${new URLSearchParams({ ticker: symbol })}`);
+  if (!res.ok) return null;
+  const body: StockFundamentalsResponse = await res.json();
+  return body.fundamentals ?? null;
+}
+
 interface StockDetailProps {
   symbol: string;
   onBack?: () => void;
@@ -214,6 +233,9 @@ export default function StockDetail({ symbol, onBack }: StockDetailProps) {
   const [refreshing, setRefreshing] = useState(false);
   const [timeRange, setTimeRange] = useState<TimeRange>('1Y');
   const [rangeHistory, setRangeHistory] = useState<Partial<Record<TimeRange, PriceHistoryPoint[]>>>({});
+  const [fundamentals, setFundamentals] = useState<StockFundamentals | null>(null);
+  const [fundamentalsLoading, setFundamentalsLoading] = useState(true);
+  const [activeTab, setActiveTab] = useState('overview');
 
   useEffect(() => {
     let cancelled = false;
@@ -223,11 +245,28 @@ export default function StockDetail({ symbol, onBack }: StockDetailProps) {
     return () => { cancelled = true; };
   }, [symbol]);
 
+  useEffect(() => {
+    let cancelled = false;
+    fetchFundamentals(symbol)
+      .catch(() => null)
+      .then((res) => {
+        if (!cancelled) {
+          setFundamentals(res);
+          setFundamentalsLoading(false);
+        }
+      });
+    return () => { cancelled = true; };
+  }, [symbol]);
+
   const refresh = async () => {
     setRefreshing(true);
     try {
-      const res = await fetchStock(symbol, true);
+      const [res, nextFundamentals] = await Promise.all([
+        fetchStock(symbol, true),
+        fetchFundamentals(symbol).catch(() => fundamentals),
+      ]);
       setData(res);
+      setFundamentals(nextFundamentals);
       setRangeHistory({});
       if (res.cooldown) toast.info('Already up to date — refreshed within the last 15 minutes.');
     } catch (err) {
@@ -251,6 +290,11 @@ export default function StockDetail({ symbol, onBack }: StockDetailProps) {
   const rankings = useMemo(
     () => (data && universe ? computeRankings(data.processed, universe) : null),
     [data, universe]
+  );
+
+  const dataHealth = useMemo(
+    () => (data ? buildStockDataHealth(data.processed.metrics, fundamentals) : null),
+    [data, fundamentals]
   );
 
   // 1M–1Y are cut from the 1Y history that came with the stock. Everything else
@@ -399,13 +443,21 @@ export default function StockDetail({ symbol, onBack }: StockDetailProps) {
       <div className="grid gap-6 lg:grid-cols-[1fr_320px]">
         {/* Left Column - Tabs */}
         <div className="min-w-0">
-          <Tabs defaultValue="overview" className="w-full">
+          <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
             <TabsList className="w-full justify-start flex-wrap h-auto gap-1 bg-transparent p-0 border-b border-border/30 rounded-none">
               <TabsTrigger value="overview" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent">Overview</TabsTrigger>
               <TabsTrigger value="ratios" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent">Ratios</TabsTrigger>
               <TabsTrigger value="growth" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent">Growth & Momentum</TabsTrigger>
               <TabsTrigger value="flags" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent">Flags</TabsTrigger>
               <TabsTrigger value="rankings" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent">Rankings</TabsTrigger>
+              <TabsTrigger value="health" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent">
+                Data Health
+                {dataHealth && (
+                  <span className="ml-1.5 rounded bg-secondary px-1.5 py-0.5 text-[10px] tabular-nums text-muted-foreground">
+                    {dataHealth.available}/{dataHealth.total}
+                  </span>
+                )}
+              </TabsTrigger>
             </TabsList>
 
             {/* Overview Tab */}
@@ -460,6 +512,11 @@ export default function StockDetail({ symbol, onBack }: StockDetailProps) {
               </Card>
 
               <FactorPanel factors={data.factors} metrics={m} />
+
+              <FundamentalsCharts
+                fundamentals={fundamentals}
+                loading={fundamentalsLoading}
+              />
             </TabsContent>
 
             {/* Ratios Tab */}
@@ -607,6 +664,16 @@ export default function StockDetail({ symbol, onBack }: StockDetailProps) {
                 </CardContent>
               </Card>
             </TabsContent>
+
+            {/* Data Health Tab */}
+            <TabsContent value="health" className="mt-4">
+              {dataHealth && (
+                <DataHealthPanel
+                  health={dataHealth}
+                  loading={fundamentalsLoading}
+                />
+              )}
+            </TabsContent>
           </Tabs>
         </div>
 
@@ -675,6 +742,69 @@ export default function StockDetail({ symbol, onBack }: StockDetailProps) {
               </div>
             </CardContent>
           </Card>
+
+          {/* Data Health Sidebar Summary */}
+          {dataHealth && (
+            <Card className="border-border/30 bg-card/30">
+              <CardHeader className="pb-2">
+                <CardTitle className="flex items-center gap-2 text-sm">
+                  <ShieldCheck className="h-4 w-4 text-primary" /> Data Health
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-2 text-xs">
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Coverage</span>
+                  <span className="font-semibold tabular-nums">
+                    {dataHealth.available}/{dataHealth.total} metrics
+                  </span>
+                </div>
+                <div className="h-1.5 w-full rounded-full bg-secondary">
+                  <div
+                    className="h-full rounded-full bg-primary"
+                    style={{
+                      width: `${Math.round((dataHealth.available / dataHealth.total) * 100)}%`,
+                    }}
+                  />
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">SEC EDGAR</span>
+                  <span className={dataHealth.edgarAvailable ? 'text-emerald-400' : 'text-muted-foreground'}>
+                    {fundamentalsLoading ? 'Loading…' : dataHealth.edgarAvailable ? 'Available' : 'Unavailable'}
+                  </span>
+                </div>
+                {(dataHealth.staleCount > 0 || dataHealth.differsCount > 0) && (
+                  <div className="flex flex-wrap gap-1 pt-1">
+                    {dataHealth.staleCount > 0 && (
+                      <Badge variant="warning" className="text-[10px] font-normal">
+                        {dataHealth.staleCount} stale
+                      </Badge>
+                    )}
+                    {dataHealth.differsCount > 0 && (
+                      <Badge variant="warning" className="text-[10px] font-normal">
+                        {dataHealth.differsCount} differs
+                      </Badge>
+                    )}
+                  </div>
+                )}
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-7 flex-1 text-xs"
+                    onClick={() => setActiveTab('health')}
+                  >
+                    Inspect metrics
+                  </Button>
+                  <Link
+                    href="/data-health"
+                    className="text-[11px] text-primary hover:underline"
+                  >
+                    All stocks
+                  </Link>
+                </div>
+              </CardContent>
+            </Card>
+          )}
 
           {/* Active Flags Sidebar */}
           {processed.flags.length > 0 && (

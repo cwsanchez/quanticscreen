@@ -225,3 +225,193 @@ export interface StockFetchResponse {
   /** A refresh was requested too soon; the cached metrics were returned. */
   cooldown: boolean;
 }
+
+export type DataSource = 'SEC EDGAR' | 'Yahoo Finance';
+
+export type VerificationStatus = 'match' | 'differs';
+
+/** A single parsed SEC EDGAR XBRL fact. */
+export interface EdgarFactPoint {
+  value: number;
+  periodEnd: string;
+  periodStart?: string;
+  filed: string;
+  tag: string;
+  form: string;
+}
+
+export interface EdgarAnnualRow {
+  fiscalYear: number;
+  label: string;
+  periodEnd: string;
+  revenue: EdgarFactPoint | null;
+  netIncome: EdgarFactPoint | null;
+  dilutedEps: EdgarFactPoint | null;
+  dilutedShares: EdgarFactPoint | null;
+  sharesOutstanding: EdgarFactPoint | null;
+  stockholdersEquity: EdgarFactPoint | null;
+  totalDebt: EdgarFactPoint | null;
+  cash: EdgarFactPoint | null;
+  operatingCashFlow: EdgarFactPoint | null;
+  capex: EdgarFactPoint | null;
+  freeCashFlow: EdgarFactPoint | null;
+}
+
+export interface EdgarTtm {
+  revenue: EdgarFactPoint | null;
+  netIncome: EdgarFactPoint | null;
+  dilutedEps: EdgarFactPoint | null;
+  dilutedShares: EdgarFactPoint | null;
+  sharesOutstanding: EdgarFactPoint | null;
+  stockholdersEquity: EdgarFactPoint | null;
+  totalDebt: EdgarFactPoint | null;
+  cash: EdgarFactPoint | null;
+  operatingCashFlow: EdgarFactPoint | null;
+  capex: EdgarFactPoint | null;
+  freeCashFlow: EdgarFactPoint | null;
+}
+
+export interface EdgarFundamentals {
+  cik: string;
+  entityName: string;
+  fetchedAt: string;
+  annual: EdgarAnnualRow[];
+  ttm: EdgarTtm;
+}
+
+/** A merged metric carrying provenance and optional cross-source verification. */
+export interface MergedMetric {
+  value: number | null;
+  source: DataSource | null;
+  asOf: string | null;
+  filed?: string | null;
+  tag?: string | null;
+  verification?: VerificationStatus | null;
+  yahooValue?: number | null;
+}
+
+export interface AnnualFundamentalsRow {
+  fiscalYear: number;
+  label: string;
+  periodEnd: string;
+  revenue: MergedMetric;
+  netIncome: MergedMetric;
+  dilutedEps: MergedMetric;
+  dilutedShares: MergedMetric;
+  sharesOutstanding: MergedMetric;
+  stockholdersEquity: MergedMetric;
+  totalDebt: MergedMetric;
+  cash: MergedMetric;
+  operatingCashFlow: MergedMetric;
+  capex: MergedMetric;
+  freeCashFlow: MergedMetric;
+  revenueGrowthYoY: MergedMetric;
+  netMargin: MergedMetric;
+  fcfMargin: MergedMetric;
+  roe: MergedMetric;
+  debtToEquity: MergedMetric;
+}
+
+export interface StockFundamentals {
+  ticker: string;
+  cik: string | null;
+  entityName: string | null;
+  edgarAvailable: boolean;
+  fetchedAt: string;
+  annual: AnnualFundamentalsRow[];
+  ttm: {
+    revenue: MergedMetric;
+    netIncome: MergedMetric;
+    dilutedEps: MergedMetric;
+    dilutedShares: MergedMetric;
+    sharesOutstanding: MergedMetric;
+    stockholdersEquity: MergedMetric;
+    totalDebt: MergedMetric;
+    cash: MergedMetric;
+    operatingCashFlow: MergedMetric;
+    capex: MergedMetric;
+    freeCashFlow: MergedMetric;
+    revenueGrowthYoY: MergedMetric;
+    netMargin: MergedMetric;
+    fcfMargin: MergedMetric;
+    roe: MergedMetric;
+    debtToEquity: MergedMetric;
+  };
+}
+
+export type MetricUnit = 'currency' | 'eps' | 'shares' | 'percent' | 'ratio' | 'number';
+
+export interface DataHealthMetric {
+  key: string;
+  label: string;
+  category: 'Fundamentals' | 'Valuation' | 'Market & Risk';
+  unit: MetricUnit;
+  value: number | null;
+  source: DataSource | null;
+  asOf: string | null;
+  filed?: string | null;
+  tag?: string | null;
+  missing: boolean;
+  stale: boolean;
+  verification?: VerificationStatus | null;
+  yahooValue?: number | null;
+}
+
+export interface StockDataHealth {
+  ticker: string;
+  available: number;
+  total: number;
+  missingCount: number;
+  staleCount: number;
+  differsCount: number;
+  edgarAvailable: boolean;
+  yahooStale: boolean;
+  edgarStale: boolean;
+  metrics: DataHealthMetric[];
+}
+
+export type EdgarCacheStatus = 'cached' | 'not_loaded' | 'unavailable';
+
+export interface OverallStockHealthRow {
+  ticker: string;
+  companyName: string | null;
+  sector: string | null;
+  available: number;
+  total: number;
+  coveragePct: number;
+  missingCount: number;
+  staleCount: number;
+  differsCount: number;
+  yahooAvailable: number;
+  yahooTotal: number;
+  yahooStale: boolean;
+  edgarStatus: EdgarCacheStatus;
+  edgarAsOf: string | null;
+  edgarStale: boolean;
+  lastFetch: string | null;
+}
+
+export interface OverallDataHealthResponse {
+  generatedAt: string;
+  summary: {
+    totalStocks: number;
+    avgCoveragePct: number;
+    staleStocksCount: number;
+    totalMissingMetrics: number;
+    edgarCachedCount: number;
+    edgarDiffersCount: number;
+  };
+  thresholds: {
+    yahooStaleDays: number;
+    edgarStaleMonths: number;
+    verificationTolerancePct: number;
+  };
+  note: string;
+  stocks: OverallStockHealthRow[];
+}
+
+/** Response body of `GET /api/stocks/fundamentals`. */
+export interface StockFundamentalsResponse {
+  fundamentals: StockFundamentals;
+  edgarAvailable: boolean;
+}

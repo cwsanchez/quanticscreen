@@ -15,8 +15,8 @@ QuanticScreen is a personal stock research dashboard that combines Yahoo Finance
 
 **Key capabilities:**
 
-- **Zero-Database Architecture** — No Postgres and no external database required. Market data for a curated 58-stock universe and any on-demand ticker lookup is cached server-side with Next.js 16's Data Cache (`unstable_cache` with 24-hour revalidation and cache tags), while personal state lives in browser `localStorage`
-- **Curated Sector-Balanced Universe** — Built-in universe (`src/data/universe.json`) of 58 liquid large-cap US stocks spanning all 11 GICS sectors (5–6 peers per sector) so the screener, custom builder, and sector-relative factor scoring work out of the box
+- **Zero-Database Architecture** — No Postgres and no external database required. Market data for the S&P 500 universe (503 listings) and any on-demand ticker lookup is cached server-side with Next.js 16's Data Cache (`unstable_cache` with 24-hour revalidation and cache tags), while personal state lives in browser `localStorage`
+- **Curated Sector-Balanced Universe** — Built-in universe (`src/data/universe.json`) of the S&P 500 (503 listings) spanning all 11 GICS sectors so the screener, custom builder, and sector-relative factor scoring work out of the box
 - **On-Demand Any-Ticker Lookups** — Searching or visiting any stock, ETF, or index outside the curated universe fetches and caches its quote, price history, and SEC EDGAR fundamentals automatically
 - **Global Search** — Persistent search bar in the top navbar (next to the logo) works on every page, with type-ahead dropdown and Enter-to-jump support
 - **Dashboard** — Hero search, pinned watchlist sidebar, and direct jump-off CTAs to every other surface
@@ -124,7 +124,9 @@ GitHub Actions runs all four on every pull request and on pushes to `main` (`.gi
 
 ### Curated Built-in Universe
 
-`src/data/universe.json` (exported via `src/lib/tickers.ts` as `UNIVERSE_STOCKS`, `UNIVERSE_TICKERS`, and `DEFAULT_TICKERS`) defines a liquid, sector-balanced universe of **58 large-cap US equities** covering all **11 GICS sectors** (5–6 stocks per sector).
+`src/data/universe.json` (exported via `src/lib/tickers.ts` as `UNIVERSE_STOCKS`, `UNIVERSE_TICKERS`, and `DEFAULT_TICKERS`) defines the **S&P 500** (**503 listings**, including dual share classes) covering all **11 GICS sectors** (22–83 stocks per sector). Source: Wikipedia's list of S&P 500 companies, retrieved 2026-12-30.
+
+**Why the full 500 fits on Vercel Hobby.** Each ticker costs two Yahoo requests (a `quoteSummary` plus a short `chart` for RSI), fetched 8 at a time. Measured locally on 2026-12-30: the old 58-stock universe refreshed in 2.6 s; all 503 listings refreshed in 20.9 s at concurrency 8 (19.2 s at 16, where per-request latency rose, so concurrency stays at 8) with 0 failures. Through the real app, a cold `/api/stocks/process` for all 503 took 21.6 s and returned 679 KB, well under the 2 MB Data Cache item limit; a warm read took 30 ms. That leaves about 2x headroom under the cron's 45-second soft budget and the 60-second `maxDuration`, so no reduced 150–250 subset was needed. If Yahoo ever slows enough to trip the budget, the cron reports `timedOut: true` and caches only what it fetched.
 
 - The screener (`/screener`), custom builder (`/builder`), peer factor scoring, and `/data-health` all operate over this curated universe.
 - On-demand lookups for **any ticker outside the curated universe** (`/api/stocks/fetch`, `/api/stocks/history`, `/api/stocks/fundamentals`, `/ticker/[symbol]`) work seamlessly — metrics, 1Y price history, and EDGAR fundamentals are fetched and cached per ticker.
@@ -180,7 +182,7 @@ This hits `GET /api/cron` once per weekday at 22:00 UTC, after the US market clo
 
 1. Verifies `Authorization: Bearer <CRON_SECRET>` (fails closed with `401` if `CRON_SECRET` is unset or empty).
 2. Revalidates the `'universe-metrics'` and `'stock-metrics'` cache tags immediately (`{ expire: 0 }`).
-3. Warms the 58-stock curated universe concurrently (8 at a time) within a 45-second soft time budget (`maxDuration = 60` for Vercel Hobby).
+3. Warms the S&P 500 universe concurrently (8 at a time) within a 45-second soft time budget (`maxDuration = 60` for Vercel Hobby).
 4. Returns `{ refreshed, failed, universeSize, refreshedAt, timedOut }`.
 
 ---
@@ -201,7 +203,7 @@ This hits `GET /api/cron` once per weekday at 22:00 UTC, after the US market clo
 ```
 src/
 ├── data/
-│   └── universe.json          # Curated 58-stock universe across all 11 GICS sectors
+│   └── universe.json          # S&P 500 universe across all 11 GICS sectors
 ├── app/                       # Next.js App Router pages
 │   ├── page.tsx               # Dashboard — search + watchlist sidebar
 │   ├── screener/page.tsx      # Stock screener with TanStack table
@@ -321,7 +323,7 @@ Flags and factor boosts apply only when every metric they rely on is available.
 ### Caveats
 
 - **Look-ahead bias (Backtest & Watchlist views)** — Retrospective views apply current factor rankings or current watchlist membership to historical prices; actual past rankings or entry dates would have differed. Use **Forward Tracking** snapshots for point-in-time evaluation.
-- **Survivorship bias** — The curated 58-stock universe reflects current large-cap US constituents and excludes delisted, acquired, or demoted companies.
+- **Survivorship bias** — The S&P 500 universe reflects current index constituents and excludes delisted, acquired, or demoted companies.
 - **Price return only** — All return calculations use daily closing prices and exclude dividends, taxes, brokerage fees, and slippage.
 
 ---

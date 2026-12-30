@@ -40,9 +40,9 @@ afterEach(() => {
 });
 
 describe('curated built-in ticker universe', () => {
-  it('contains 55–60 unique, valid large-cap tickers covering all 11 GICS sectors', () => {
-    expect(UNIVERSE_STOCKS.length).toBeGreaterThanOrEqual(55);
-    expect(UNIVERSE_STOCKS.length).toBeLessThanOrEqual(60);
+  it('contains the S&P 500 (about 500 listings) with unique, valid tickers covering all 11 GICS sectors', () => {
+    expect(UNIVERSE_STOCKS.length).toBeGreaterThanOrEqual(490);
+    expect(UNIVERSE_STOCKS.length).toBeLessThanOrEqual(510);
     expect(UNIVERSE_TICKERS).toEqual(DEFAULT_TICKERS);
     expect(UNIVERSE_TICKER_SET.size).toBe(UNIVERSE_TICKERS.length);
 

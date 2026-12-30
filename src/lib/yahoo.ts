@@ -172,7 +172,7 @@ export async function fetchStockMetrics(
 
       return mapQuoteToMetrics(ticker, quote, rsi);
     } catch (err) {
-      console.error(`Attempt ${attempt + 1} failed for ${ticker}:`, err);
+      console.error("Attempt %s failed for %s:", attempt + 1, ticker, err);
       if (attempt < 1) {
         await new Promise((r) => setTimeout(r, 5000));
       }
@@ -239,7 +239,7 @@ export async function fetchPriceHistory(
     }
     return points;
   } catch (err) {
-    console.error(`Failed to fetch history for ${ticker} (${period}):`, err);
+    console.error("Failed to fetch history for %s (%s):", ticker, period, err);
     return [];
   }
 }

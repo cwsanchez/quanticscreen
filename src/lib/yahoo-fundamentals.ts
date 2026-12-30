@@ -82,7 +82,7 @@ async function timeSeries(
     );
     return Array.isArray(rows) ? rows : [];
   } catch (err) {
-    console.error(`Yahoo ${type} fundamentals failed for ${ticker}:`, err);
+    console.error("Yahoo %s fundamentals failed for %s:", type, ticker, err);
     return [];
   }
 }

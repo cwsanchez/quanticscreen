@@ -99,7 +99,7 @@ export async function GET(request: NextRequest) {
           const { history } = await getCachedPriceHistory(symbol, '1Y');
           return [symbol, normalizePriceHistory(history)];
         } catch (err) {
-          console.error(`Scorecard price history fetch failed for ${symbol}:`, err);
+          console.error("Scorecard price history fetch failed for %s:", symbol, err);
           return [symbol, []];
         }
       }

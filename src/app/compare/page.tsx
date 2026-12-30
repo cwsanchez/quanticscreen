@@ -528,7 +528,7 @@ export default function ComparePage() {
           </CardTitle>
         </CardHeader>
         <CardContent className="p-0">
-          <div className="overflow-x-auto">
+          <div className="table-scroll">
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-border/30 bg-card/40">
@@ -679,7 +679,7 @@ export default function ComparePage() {
                 <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                   {sym}
                 </p>
-                <div className="overflow-x-auto">
+                <div className="table-scroll">
                   <table className="w-full text-[11px]">
                     <thead>
                       <tr className="border-b border-border/30">

@@ -254,7 +254,7 @@ export function ScorecardCharts({
                     type="monotone"
                     dataKey="portfolio"
                     name={portfolioLabel}
-                    stroke="#10b981"
+                    stroke="#1fd1a8"
                     strokeWidth={2}
                     dot={false}
                     connectNulls
@@ -330,7 +330,7 @@ export function ScorecardCharts({
                   <Bar
                     dataKey="topDecileReturn"
                     name={portfolioLabel}
-                    fill="#10b981"
+                    fill="#1fd1a8"
                     radius={[3, 3, 0, 0]}
                     maxBarSize={32}
                   />

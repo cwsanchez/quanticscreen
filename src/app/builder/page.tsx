@@ -162,7 +162,7 @@ export default function BuilderPage() {
             Build custom scoring strategies with configurable metrics, weights, and flags
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" size="sm" onClick={resetToDefaults}>
             <RotateCcw className="mr-1 h-3 w-3" />
             Reset
@@ -187,7 +187,7 @@ export default function BuilderPage() {
         </div>
       </div>
 
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <Label className="text-xs text-muted-foreground">Load preset:</Label>
         {Object.keys(PRESETS).map((p) => (
           <Button key={p} variant="outline" size="sm" className="text-xs" onClick={() => loadPreset(p)}>
@@ -343,7 +343,7 @@ export default function BuilderPage() {
           ) : previewResults.length > 0 ? (
             <Card className="border-border/30 bg-card/50">
               <CardContent className="p-0">
-                <div className="overflow-x-auto">
+                <div className="table-scroll">
                   <table className="w-full text-sm">
                     <thead>
                       <tr className="border-b bg-muted/30">

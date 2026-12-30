@@ -4,5 +4,11 @@
       "path": "/api/cron",
       "schedule": "0 22 * * 1-5"
     }
-  ]
+  ],
+  "git": {
+    "deploymentEnabled": {
+      "dependabot/*": false,
+      "dependabot/**": false
+    }
+  }
 }

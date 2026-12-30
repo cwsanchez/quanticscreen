@@ -1,4 +1,5 @@
 import { Activity, ChevronDown } from 'lucide-react';
+import { scoreBand } from '@/components/ScorePill';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { ALL_STOCKS, FACTOR_KEYS, FACTORS, isEquity, MIN_SECTOR_PEERS } from '@/lib/factors';
 import { formatNumber, formatPercent } from '@/lib/format';
@@ -12,7 +13,7 @@ function ScoreBar({ label, score }: { label: string; score: number | null }) {
       className="h-2 flex-1 rounded-full bg-secondary"
     >
       {score !== null && (
-        <div className="h-full rounded-full bg-primary" style={{ width: `${score}%` }} />
+        <div className={`h-full rounded-full score-bar-${scoreBand(score)}`} style={{ width: `${score}%` }} />
       )}
     </div>
   );

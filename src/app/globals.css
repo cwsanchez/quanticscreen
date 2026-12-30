@@ -23,6 +23,18 @@
   --input: 0 0% 14.9%;
   --ring: 142.1 76.2% 46.3%;
   --radius: 0.5rem;
+
+  /* Semantic market colors, chosen to stay distinct for red-green color blindness:
+     gains are a bluish green, losses a vermillion orange-red. */
+  --positive: 166 76% 47%;
+  --negative: 14 90% 60%;
+  --warning: 43 96% 56%;
+  --info: 211 90% 64%;
+
+  /* Score bands (0-100 sector percentiles). */
+  --score-high: 166 76% 47%;
+  --score-mid: 43 96% 56%;
+  --score-low: 14 90% 60%;
 }
 
 @theme inline {
@@ -45,6 +57,11 @@
   --color-border: hsl(var(--border));
   --color-input: hsl(var(--input));
   --color-ring: hsl(var(--ring));
+  --color-positive: hsl(var(--positive));
+  --color-negative: hsl(var(--negative));
+  --color-warning: hsl(var(--warning));
+  --color-info: hsl(var(--info));
+
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
@@ -67,7 +84,8 @@
 body {
   background: hsl(var(--background));
   color: hsl(var(--foreground));
-  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  font-family: var(--font-inter), 'Inter', system-ui, -apple-system, sans-serif;
+  letter-spacing: -0.003em;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
@@ -97,5 +115,84 @@ body {
 @layer utilities {
   .text-balance {
     text-wrap: balance;
+  }
+}
+
+/* Numbers line up in columns everywhere. */
+table,
+.tabular-nums,
+[data-numeric] {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Map the legacy green/red utility classes onto the colorblind-safe palette. */
+.text-emerald-300, .text-emerald-400, .text-green-400, .text-green-500 { color: hsl(var(--positive)); }
+.text-red-400, .text-red-500, .text-rose-400 { color: hsl(var(--negative)); }
+.bg-emerald-500 { background-color: hsl(var(--positive)); }
+.bg-red-500 { background-color: hsl(var(--negative)); }
+.bg-emerald-500\/15 { background-color: hsl(var(--positive) / 0.15); }
+.bg-amber-500\/15 { background-color: hsl(var(--warning) / 0.15); }
+
+/* Dense, readable tables with headers that stay visible while scrolling. */
+table {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: hsl(var(--card));
+  box-shadow: inset 0 -1px 0 hsl(var(--border));
+  white-space: nowrap;
+}
+table tbody tr:nth-child(even) {
+  background: hsl(0 0% 100% / 0.015);
+}
+
+/* Scroll containers for long tables: cap height so the sticky header works inside them. */
+.table-scroll {
+  overflow: auto;
+  max-height: calc(100vh - 7rem);
+  scrollbar-gutter: stable;
+}
+
+/* Score pills: tinted background + colored text, banded by percentile. */
+.score-pill {
+  display: inline-flex;
+  min-width: 2.75rem;
+  justify-content: flex-end;
+  border-radius: 0.3rem;
+  padding: 0.05rem 0.4rem;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  line-height: 1.35;
+  border: 1px solid transparent;
+}
+.score-pill-high { color: hsl(var(--score-high)); background: hsl(var(--score-high) / 0.13); border-color: hsl(var(--score-high) / 0.25); }
+.score-pill-mid { color: hsl(var(--score-mid)); background: hsl(var(--score-mid) / 0.11); border-color: hsl(var(--score-mid) / 0.22); }
+.score-pill-low { color: hsl(var(--score-low)); background: hsl(var(--score-low) / 0.12); border-color: hsl(var(--score-low) / 0.24); }
+.score-pill-none { color: hsl(var(--muted-foreground)); font-weight: 400; }
+.score-pill-strong { box-shadow: inset 0 0 0 1px currentColor; }
+
+/* Factor bars colored by band. */
+.score-bar-high { background: hsl(var(--score-high)); }
+.score-bar-mid { background: hsl(var(--score-mid)); }
+.score-bar-low { background: hsl(var(--score-low)); }
+
+
+/* Screener on phones: keep the ticker column pinned while scrolling sideways. */
+@media (max-width: 639px) {
+  .screener-table th:first-child,
+  .screener-table td:first-child {
+    position: sticky;
+    left: 0;
+    z-index: 4;
+    background: hsl(var(--background));
+    box-shadow: inset -1px 0 0 hsl(var(--border));
+  }
+  .screener-table th:first-child {
+    z-index: 6;
+    background: hsl(var(--card));
   }
 }

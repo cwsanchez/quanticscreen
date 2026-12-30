@@ -192,7 +192,7 @@ export function DataHealthPanel({
             No metrics match this filter.
           </p>
         ) : (
-          <div className="overflow-x-auto">
+          <div className="table-scroll">
             <table className="w-full text-xs">
               <thead>
                 <tr className="border-b border-border/30 text-left text-muted-foreground">

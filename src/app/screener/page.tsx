@@ -35,6 +35,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
+import { ScorePill } from '@/components/ScorePill';
 import { getNullableNumber, NEGATIVE_FLAGS, FLAG_NAMES } from '@/lib/processor';
 import { FACTOR_KEYS, FACTORS } from '@/lib/factors';
 import {
@@ -73,7 +74,8 @@ function numberColumn(
   label: string,
   getValue: (row: ScreenerResult) => number | null,
   format: (value: number | null) => string,
-  className = ''
+  className = '',
+  pill?: 'factor' | 'composite'
 ) {
   return columnHelper.accessor((row) => getValue(row) ?? undefined, {
     id,
@@ -83,7 +85,14 @@ function numberColumn(
       </Button>
     ),
     cell: (info) => (
-      <span className={`tabular-nums ${className}`}>{format(info.getValue() ?? null)}</span>
+      pill ? (
+        <ScorePill
+          score={info.getValue() ?? null}
+          strong={pill === 'composite'}
+        />
+      ) : (
+        <span className={`tabular-nums ${className}`}>{format(info.getValue() ?? null)}</span>
+      )
     ),
     sortingFn: 'basic',
     sortUndefined: 'last',
@@ -210,7 +219,7 @@ export default function ScreenerPage() {
         id: 'company',
         header: 'Company',
         cell: (info) => (
-          <span className="max-w-[200px] truncate text-sm">{info.getValue() ?? EMPTY}</span>
+          <span className="block max-w-[120px] truncate text-sm sm:max-w-[200px]">{info.getValue() ?? EMPTY}</span>
         ),
       }),
       ...SCORES.map(({ key, label }) =>
@@ -219,7 +228,8 @@ export default function ScreenerPage() {
           label,
           (row) => getScore(row.factors, key),
           (v) => formatNumber(v, 1),
-          key === 'composite' ? 'font-bold text-primary' : ''
+          '',
+          key === 'composite' ? 'composite' : 'factor'
         )
       ),
       columnHelper.accessor((row) => row.factors.coverage.available, {
@@ -290,7 +300,7 @@ export default function ScreenerPage() {
         id: 'flags',
         header: 'Flags',
         cell: (info) => (
-          <div className="flex flex-wrap gap-1">
+          <div className="flex flex-nowrap gap-1">
             {info.getValue().map((f) => (
               <Badge
                 key={f}
@@ -361,7 +371,7 @@ export default function ScreenerPage() {
             </p>
           )}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" onClick={reload} disabled={loading}>
             {loading ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <RefreshCw className="mr-1 h-3 w-3" />}
             Reload
@@ -545,15 +555,30 @@ export default function ScreenerPage() {
           </Button>
         </div>
       ) : loading ? (
-        <div className="space-y-2">
-          {Array.from({ length: 10 }).map((_, i) => (
-            <Skeleton key={i} className="h-12 w-full" />
+        <div
+          className="overflow-hidden rounded-lg border border-border/30"
+          aria-busy="true"
+          aria-label="Loading screener results"
+        >
+          <div className="flex items-center gap-4 border-b bg-card px-3 py-2.5">
+            {['w-12', 'w-40', 'w-14', 'w-14', 'w-14', 'w-14', 'w-14', 'w-16'].map((w, i) => (
+              <Skeleton key={i} className={`h-3 ${w}`} />
+            ))}
+          </div>
+          {Array.from({ length: 14 }).map((_, i) => (
+            <div key={i} className="flex items-center gap-4 border-b border-border/20 px-3 py-2.5">
+              <Skeleton className="h-4 w-12" />
+              <Skeleton className="h-4 w-40" />
+              {Array.from({ length: 6 }).map((_, j) => (
+                <Skeleton key={j} className="h-5 w-14 rounded" />
+              ))}
+            </div>
           ))}
         </div>
       ) : (
         <>
-          <div className="overflow-x-auto rounded-lg border border-border/30">
-            <table className="w-full text-sm">
+          <div className="table-scroll rounded-lg border border-border/30">
+            <table className="screener-table w-full text-sm">
               <thead>
                 {table.getHeaderGroups().map((hg) => (
                   <tr key={hg.id} className="border-b bg-muted/30">

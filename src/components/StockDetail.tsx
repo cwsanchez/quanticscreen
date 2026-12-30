@@ -94,7 +94,7 @@ function PriceChart({ data, range }: { data: PriceHistoryPoint[]; range: TimeRan
     return <div className="flex h-[380px] items-center justify-center text-muted-foreground">No price data available</div>;
   }
   const isPositive = data[data.length - 1].close >= data[0].close;
-  const color = isPositive ? '#22c55e' : '#ef4444';
+  const color = isPositive ? '#1fd1a8' : '#f4703f';
 
   return (
     <ResponsiveContainer width="100%" height={380}>
@@ -170,7 +170,7 @@ function RankingsGrid({ rankings }: { rankings: Rankings }) {
   const categories = getRankingCategories(rankings);
 
   return (
-    <div className="overflow-x-auto">
+    <div className="table-scroll">
       <table className="w-full text-xs">
         <thead>
           <tr className="border-b border-border/30">

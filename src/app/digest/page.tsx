@@ -520,7 +520,7 @@ export default function DigestPage() {
                   No score changes across your tracked stocks since the previous snapshot.
                 </p>
               ) : (
-                <div className="overflow-x-auto">
+                <div className="table-scroll">
                   <table className="w-full text-xs">
                     <thead>
                       <tr className="border-b border-border/30 text-right text-muted-foreground">
@@ -591,7 +591,7 @@ export default function DigestPage() {
                     52-week high or low.
                   </p>
                 ) : (
-                  <div className="overflow-x-auto">
+                  <div className="table-scroll">
                     <table className="w-full text-xs">
                       <thead>
                         <tr className="border-b border-border/30 text-right text-muted-foreground">
@@ -665,7 +665,7 @@ export default function DigestPage() {
                     the previous snapshot.
                   </p>
                 ) : (
-                  <div className="overflow-x-auto">
+                  <div className="table-scroll">
                     <table className="w-full text-xs">
                       <thead>
                         <tr className="border-b border-border/30 text-right text-muted-foreground">
@@ -729,7 +729,7 @@ export default function DigestPage() {
                   track valuation gap and target crossings.
                 </p>
               ) : (
-                <div className="overflow-x-auto">
+                <div className="table-scroll">
                   <table className="w-full text-xs">
                     <thead>
                       <tr className="border-b border-border/30 text-right text-muted-foreground">
@@ -841,7 +841,7 @@ export default function DigestPage() {
                     No upcoming earnings dates reported for your tracked stocks.
                   </p>
                 ) : (
-                  <div className="overflow-x-auto">
+                  <div className="table-scroll">
                     <table className="w-full text-xs">
                       <thead>
                         <tr className="border-b border-border/30 text-right text-muted-foreground">
@@ -912,7 +912,7 @@ export default function DigestPage() {
                     All tracked stocks have fresh, complete core metrics.
                   </p>
                 ) : (
-                  <div className="overflow-x-auto">
+                  <div className="table-scroll">
                     <table className="w-full text-xs">
                       <thead>
                         <tr className="border-b border-border/30 text-right text-muted-foreground">

@@ -590,7 +590,7 @@ export default function ScorecardPage() {
                     No scored equities are available to build the top decile.
                   </p>
                 ) : (
-                  <div className="overflow-x-auto">
+                  <div className="table-scroll">
                     <table className="w-full text-xs">
                       <thead>
                         <tr className="border-b border-border/30 text-right text-muted-foreground">
@@ -845,7 +845,7 @@ export default function ScorecardPage() {
                     </div>
                   </CardHeader>
                   <CardContent>
-                    <div className="overflow-x-auto">
+                    <div className="table-scroll">
                       <table className="w-full text-xs">
                         <thead>
                           <tr className="border-b border-border/30 text-right text-muted-foreground">
@@ -948,7 +948,7 @@ export default function ScorecardPage() {
                       </div>
                     </CardHeader>
                     <CardContent>
-                      <div className="overflow-x-auto">
+                      <div className="table-scroll">
                         <table className="w-full text-xs">
                           <thead>
                             <tr className="border-b border-border/30 text-right text-muted-foreground">
@@ -1058,7 +1058,7 @@ export default function ScorecardPage() {
                     </div>
                   </CardHeader>
                   <CardContent>
-                    <div className="overflow-x-auto">
+                    <div className="table-scroll">
                       <table className="w-full text-xs">
                         <thead>
                           <tr className="border-b border-border/30 text-right text-muted-foreground">

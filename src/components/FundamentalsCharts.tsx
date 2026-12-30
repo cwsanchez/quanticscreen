@@ -449,14 +449,14 @@ export function FundamentalsCharts({
                     <Bar
                       dataKey="revenue"
                       name="Revenue"
-                      fill="#3b82f6"
+                      fill="#4c9df5"
                       radius={[3, 3, 0, 0]}
                       maxBarSize={28}
                     >
                       {flowPoints.map((entry) => (
                         <Cell
                           key={`rev-${entry.label}`}
-                          fill="#3b82f6"
+                          fill="#4c9df5"
                           fillOpacity={entry.isTtm ? 0.65 : 1}
                         />
                       ))}
@@ -464,7 +464,7 @@ export function FundamentalsCharts({
                     <Bar
                       dataKey="netIncome"
                       name="Net Income"
-                      fill="#22c55e"
+                      fill="#1fd1a8"
                       radius={[3, 3, 0, 0]}
                       maxBarSize={28}
                     >
@@ -472,7 +472,7 @@ export function FundamentalsCharts({
                         <Cell
                           key={`ni-${entry.label}`}
                           fill={
-                            (entry.netIncome ?? 0) < 0 ? '#ef4444' : '#22c55e'
+                            (entry.netIncome ?? 0) < 0 ? '#f4703f' : '#1fd1a8'
                           }
                           fillOpacity={entry.isTtm ? 0.65 : 1}
                         />
@@ -533,7 +533,7 @@ export function FundamentalsCharts({
                     <Bar
                       dataKey="dilutedEps"
                       name="Diluted EPS"
-                      fill="#10b981"
+                      fill="#1fd1a8"
                       radius={[3, 3, 0, 0]}
                       maxBarSize={32}
                     >
@@ -541,7 +541,7 @@ export function FundamentalsCharts({
                         <Cell
                           key={`eps-${entry.label}`}
                           fill={
-                            (entry.dilutedEps ?? 0) < 0 ? '#ef4444' : '#10b981'
+                            (entry.dilutedEps ?? 0) < 0 ? '#f4703f' : '#1fd1a8'
                           }
                           fillOpacity={entry.isTtm ? 0.65 : 1}
                         />
@@ -600,14 +600,14 @@ export function FundamentalsCharts({
                       <Bar
                         dataKey="operatingCashFlow"
                         name="Operating CF"
-                        fill="#8b5cf6"
+                        fill="#e08ac0"
                         radius={[3, 3, 0, 0]}
                         maxBarSize={28}
                       >
                         {flowPoints.map((entry) => (
                           <Cell
                             key={`ocf-${entry.label}`}
-                            fill="#8b5cf6"
+                            fill="#e08ac0"
                             fillOpacity={entry.isTtm ? 0.65 : 1}
                           />
                         ))}
@@ -617,7 +617,7 @@ export function FundamentalsCharts({
                       <Bar
                         dataKey="freeCashFlow"
                         name="Free Cash Flow"
-                        fill="#06b6d4"
+                        fill="#56c7d6"
                         radius={[3, 3, 0, 0]}
                         maxBarSize={28}
                       >
@@ -626,8 +626,8 @@ export function FundamentalsCharts({
                             key={`fcf-${entry.label}`}
                             fill={
                               (entry.freeCashFlow ?? 0) < 0
-                                ? '#ef4444'
-                                : '#06b6d4'
+                                ? '#f4703f'
+                                : '#56c7d6'
                             }
                             fillOpacity={entry.isTtm ? 0.65 : 1}
                           />
@@ -683,14 +683,14 @@ export function FundamentalsCharts({
                     <Bar
                       dataKey="stockholdersEquity"
                       name="Equity"
-                      fill="#10b981"
+                      fill="#1fd1a8"
                       radius={[3, 3, 0, 0]}
                       maxBarSize={20}
                     >
                       {balancePoints.map((entry) => (
                         <Cell
                           key={`eq-${entry.label}`}
-                          fill="#10b981"
+                          fill="#1fd1a8"
                           fillOpacity={entry.isTtm ? 0.65 : 1}
                         />
                       ))}
@@ -713,14 +713,14 @@ export function FundamentalsCharts({
                     <Bar
                       dataKey="cash"
                       name="Cash"
-                      fill="#3b82f6"
+                      fill="#4c9df5"
                       radius={[3, 3, 0, 0]}
                       maxBarSize={20}
                     >
                       {balancePoints.map((entry) => (
                         <Cell
                           key={`cash-${entry.label}`}
-                          fill="#3b82f6"
+                          fill="#4c9df5"
                           fillOpacity={entry.isTtm ? 0.65 : 1}
                         />
                       ))}

@@ -2,6 +2,7 @@ import type {
   DataHealthMetric,
   EdgarCacheStatus,
   EdgarFundamentals,
+  EdgarServiceHealth,
   MergedMetric,
   MetricUnit,
   OverallDataHealthResponse,
@@ -181,7 +182,7 @@ export function buildStockDataHealth(
   };
 }
 
-/** Core Yahoo metrics stored per stock in Supabase (used for overall health when EDGAR is not cached). */
+/** Core Yahoo metrics cached per stock (used for overall health when EDGAR is not cached). */
 export const YAHOO_CORE_KEYS: Array<keyof StockMetrics> = [
   'Current Price',
   'Market Cap',
@@ -217,14 +218,15 @@ function latestEdgarAsOf(edgar: EdgarFundamentals): string | null {
 }
 
 /**
- * Builds the overall data-health overview across all stored stocks.
- * Uses stored Yahoo metrics plus whatever EDGAR data is already cached in memory
+ * Builds the overall data-health overview across the tracked universe.
+ * Uses cached Yahoo metrics plus whatever EDGAR data is already cached in memory
  * so loading `/data-health` never triggers bulk SEC requests.
  */
 export function buildOverallDataHealth(
   allMetrics: StockMetrics[],
   getCachedEdgar: (ticker: string) => EdgarFundamentals | null | undefined,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  edgarService?: EdgarServiceHealth
 ): OverallDataHealthResponse {
   const stocks: OverallStockHealthRow[] = allMetrics.map((m) => {
     const yahooTotal = YAHOO_CORE_KEYS.length;
@@ -297,16 +299,45 @@ export function buildOverallDataHealth(
   const staleStocksCount = stocks.filter((s) => s.yahooStale || s.edgarStale).length;
   const totalMissingMetrics = stocks.reduce((sum, s) => sum + s.missingCount, 0);
   const edgarCachedCount = stocks.filter((s) => s.edgarStatus === 'cached').length;
+  const edgarUnavailableCount = stocks.filter(
+    (s) => s.edgarStatus === 'unavailable'
+  ).length;
   const edgarDiffersCount = stocks.reduce((sum, s) => sum + s.differsCount, 0);
+
+  const resolvedEdgarService: EdgarServiceHealth = edgarService ?? {
+    status:
+      edgarCachedCount > 0
+        ? 'live'
+        : edgarUnavailableCount > 0
+          ? 'degraded'
+          : 'idle',
+    userAgentConfigured: Boolean(process.env.SEC_USER_AGENT?.trim()),
+    lastSuccessAt: null,
+    lastErrorAt: null,
+    lastErrorReason: null,
+    consecutiveFailures: edgarUnavailableCount > 0 && edgarCachedCount === 0 ? 1 : 0,
+  };
+
+  const note =
+    resolvedEdgarService.status === 'degraded'
+      ? `SEC EDGAR is currently degraded or unavailable${
+          resolvedEdgarService.lastErrorReason
+            ? ` (${resolvedEdgarService.lastErrorReason})`
+            : ''
+        }. QuanticScreen is automatically falling back to Yahoo Finance metrics without interruption.`
+      : 'Overall health combines cached Yahoo Finance metrics with lazily loaded SEC EDGAR filings. ' +
+        'EDGAR filings are fetched on demand when you open a stock detail page so this overview never bursts requests against SEC.';
 
   return {
     generatedAt: new Date(nowMs).toISOString(),
+    edgarService: resolvedEdgarService,
     summary: {
       totalStocks,
       avgCoveragePct,
       staleStocksCount,
       totalMissingMetrics,
       edgarCachedCount,
+      edgarUnavailableCount,
       edgarDiffersCount,
     },
     thresholds: {
@@ -314,9 +345,7 @@ export function buildOverallDataHealth(
       edgarStaleMonths: EDGAR_STALE_MONTHS,
       verificationTolerancePct: Math.round(VERIFICATION_TOLERANCE * 100),
     },
-    note:
-      'Overall health combines stored Yahoo Finance metrics with in-memory cached SEC EDGAR filings. ' +
-      'EDGAR filings are fetched lazily when you open a stock detail page so this overview never bursts requests against SEC.',
+    note,
     stocks,
   };
 }

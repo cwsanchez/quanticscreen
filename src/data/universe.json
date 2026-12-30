@@ -1,0 +1,74 @@
+{
+  "version": 1,
+  "description": "Curated, liquid, sector-balanced universe of 58 large-cap US equities covering all 11 GICS sectors (5–6 stocks per sector).",
+  "stocks": [
+    { "ticker": "AAPL", "name": "Apple Inc.", "sector": "Information Technology" },
+    { "ticker": "MSFT", "name": "Microsoft Corporation", "sector": "Information Technology" },
+    { "ticker": "NVDA", "name": "NVIDIA Corporation", "sector": "Information Technology" },
+    { "ticker": "AVGO", "name": "Broadcom Inc.", "sector": "Information Technology" },
+    { "ticker": "ORCL", "name": "Oracle Corporation", "sector": "Information Technology" },
+    { "ticker": "CRM", "name": "Salesforce, Inc.", "sector": "Information Technology" },
+
+    { "ticker": "GOOGL", "name": "Alphabet Inc.", "sector": "Communication Services" },
+    { "ticker": "META", "name": "Meta Platforms, Inc.", "sector": "Communication Services" },
+    { "ticker": "NFLX", "name": "Netflix, Inc.", "sector": "Communication Services" },
+    { "ticker": "DIS", "name": "The Walt Disney Company", "sector": "Communication Services" },
+    { "ticker": "TMUS", "name": "T-Mobile US, Inc.", "sector": "Communication Services" },
+
+    { "ticker": "AMZN", "name": "Amazon.com, Inc.", "sector": "Consumer Discretionary" },
+    { "ticker": "TSLA", "name": "Tesla, Inc.", "sector": "Consumer Discretionary" },
+    { "ticker": "HD", "name": "The Home Depot, Inc.", "sector": "Consumer Discretionary" },
+    { "ticker": "MCD", "name": "McDonald's Corporation", "sector": "Consumer Discretionary" },
+    { "ticker": "BKNG", "name": "Booking Holdings Inc.", "sector": "Consumer Discretionary" },
+
+    { "ticker": "WMT", "name": "Walmart Inc.", "sector": "Consumer Staples" },
+    { "ticker": "COST", "name": "Costco Wholesale Corporation", "sector": "Consumer Staples" },
+    { "ticker": "PG", "name": "The Procter & Gamble Company", "sector": "Consumer Staples" },
+    { "ticker": "KO", "name": "The Coca-Cola Company", "sector": "Consumer Staples" },
+    { "ticker": "PEP", "name": "PepsiCo, Inc.", "sector": "Consumer Staples" },
+
+    { "ticker": "LLY", "name": "Eli Lilly and Company", "sector": "Health Care" },
+    { "ticker": "UNH", "name": "UnitedHealth Group Incorporated", "sector": "Health Care" },
+    { "ticker": "JNJ", "name": "Johnson & Johnson", "sector": "Health Care" },
+    { "ticker": "ABBV", "name": "AbbVie Inc.", "sector": "Health Care" },
+    { "ticker": "TMO", "name": "Thermo Fisher Scientific Inc.", "sector": "Health Care" },
+    { "ticker": "ISRG", "name": "Intuitive Surgical, Inc.", "sector": "Health Care" },
+
+    { "ticker": "BRK-B", "name": "Berkshire Hathaway Inc.", "sector": "Financials" },
+    { "ticker": "JPM", "name": "JPMorgan Chase & Co.", "sector": "Financials" },
+    { "ticker": "V", "name": "Visa Inc.", "sector": "Financials" },
+    { "ticker": "MA", "name": "Mastercard Incorporated", "sector": "Financials" },
+    { "ticker": "GS", "name": "The Goldman Sachs Group, Inc.", "sector": "Financials" },
+    { "ticker": "BLK", "name": "BlackRock, Inc.", "sector": "Financials" },
+
+    { "ticker": "GE", "name": "GE Aerospace", "sector": "Industrials" },
+    { "ticker": "CAT", "name": "Caterpillar Inc.", "sector": "Industrials" },
+    { "ticker": "RTX", "name": "RTX Corporation", "sector": "Industrials" },
+    { "ticker": "UNP", "name": "Union Pacific Corporation", "sector": "Industrials" },
+    { "ticker": "HON", "name": "Honeywell International Inc.", "sector": "Industrials" },
+
+    { "ticker": "XOM", "name": "Exxon Mobil Corporation", "sector": "Energy" },
+    { "ticker": "CVX", "name": "Chevron Corporation", "sector": "Energy" },
+    { "ticker": "COP", "name": "ConocoPhillips", "sector": "Energy" },
+    { "ticker": "SLB", "name": "SLB", "sector": "Energy" },
+    { "ticker": "EOG", "name": "EOG Resources, Inc.", "sector": "Energy" },
+
+    { "ticker": "LIN", "name": "Linde plc", "sector": "Materials" },
+    { "ticker": "SHW", "name": "The Sherwin-Williams Company", "sector": "Materials" },
+    { "ticker": "APD", "name": "Air Products and Chemicals, Inc.", "sector": "Materials" },
+    { "ticker": "ECL", "name": "Ecolab Inc.", "sector": "Materials" },
+    { "ticker": "NEM", "name": "Newmont Corporation", "sector": "Materials" },
+
+    { "ticker": "PLD", "name": "Prologis, Inc.", "sector": "Real Estate" },
+    { "ticker": "AMT", "name": "American Tower Corporation", "sector": "Real Estate" },
+    { "ticker": "EQIX", "name": "Equinix, Inc.", "sector": "Real Estate" },
+    { "ticker": "SPG", "name": "Simon Property Group, Inc.", "sector": "Real Estate" },
+    { "ticker": "O", "name": "Realty Income Corporation", "sector": "Real Estate" },
+
+    { "ticker": "NEE", "name": "NextEra Energy, Inc.", "sector": "Utilities" },
+    { "ticker": "SO", "name": "The Southern Company", "sector": "Utilities" },
+    { "ticker": "DUK", "name": "Duke Energy Corporation", "sector": "Utilities" },
+    { "ticker": "CEG", "name": "Constellation Energy Corporation", "sector": "Utilities" },
+    { "ticker": "AEP", "name": "American Electric Power Company, Inc.", "sector": "Utilities" }
+  ]
+}

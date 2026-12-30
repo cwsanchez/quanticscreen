@@ -1,15 +1,23 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getLatestMetrics } from '@/lib/db';
-import { fetchEdgarFundamentals } from '@/lib/edgar';
+import { getCachedEdgarFundamentalsData, getStockMetrics } from '@/lib/market-cache';
 import { mergeFundamentals } from '@/lib/fundamentals';
 import { isValidTicker } from '@/lib/yahoo';
-import type { StockFundamentalsResponse, StockMetrics } from '@/types';
+import type { EdgarFundamentals, StockFundamentalsResponse, StockMetrics } from '@/types';
 
 export const dynamic = 'force-dynamic';
 
-async function loadStoredYahoo(ticker: string): Promise<StockMetrics | null> {
+async function loadCachedYahoo(ticker: string): Promise<StockMetrics | null> {
   try {
-    return await getLatestMetrics(ticker, null);
+    const { metrics } = await getStockMetrics(ticker);
+    return metrics;
+  } catch {
+    return null;
+  }
+}
+
+async function loadCachedEdgar(ticker: string): Promise<EdgarFundamentals | null> {
+  try {
+    return await getCachedEdgarFundamentalsData(ticker);
   } catch {
     return null;
   }
@@ -28,8 +36,8 @@ export async function GET(request: NextRequest) {
 
   try {
     const [edgar, yahoo] = await Promise.all([
-      fetchEdgarFundamentals(ticker),
-      loadStoredYahoo(ticker),
+      loadCachedEdgar(ticker),
+      loadCachedYahoo(ticker),
     ]);
 
     const fundamentals = mergeFundamentals(ticker, edgar, yahoo);

@@ -1,16 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getAllLatestMetrics, getUniqueSectors } from '@/lib/db';
+import { getUniverseMetrics, getUniverseSectors } from '@/lib/market-cache';
 import { processStock, PRESETS, DEFAULT_WEIGHTS, DEFAULT_METRICS } from '@/lib/processor';
 import { buildPeers, scoreFactors } from '@/lib/factors';
 import type { LogicConfig, ProcessedResult, ScoringWeights, ScreenerResult } from '@/types';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 export async function GET(request: NextRequest) {
   const preset = request.nextUrl.searchParams.get('preset') ?? 'Overall';
 
   try {
-    const allMetrics = await getAllLatestMetrics();
+    const allMetrics = await getUniverseMetrics();
     const logic: LogicConfig = PRESETS[preset] ?? PRESETS.Overall;
 
     const peers = buildPeers(allMetrics);
@@ -21,7 +22,7 @@ export async function GET(request: NextRequest) {
 
     results.sort((a, b) => b.final_score - a.final_score);
 
-    const sectors = await getUniqueSectors();
+    const sectors = await getUniverseSectors(allMetrics);
 
     return NextResponse.json({ results, sectors });
   } catch (err) {
@@ -39,7 +40,7 @@ export async function POST(request: NextRequest) {
       logic: LogicConfig;
     };
 
-    const allMetrics = await getAllLatestMetrics();
+    const allMetrics = await getUniverseMetrics();
 
     const results: ProcessedResult[] = allMetrics.map((m) =>
       processStock(

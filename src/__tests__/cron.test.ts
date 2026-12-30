@@ -1,15 +1,13 @@
 import { NextRequest } from 'next/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GET } from '@/app/api/cron/route';
-import * as db from '@/lib/db';
 import { getLastCloseDate } from '@/lib/market';
+import { clearMarketCache, getUniverseMetrics } from '@/lib/market-cache';
+import { UNIVERSE_TICKERS } from '@/lib/tickers';
 import { fetchStockMetrics } from '@/lib/yahoo';
-import { PRIORITIZED_TICKERS } from '@/lib/tickers';
 import { makeMetrics } from './fixtures';
 
-vi.mock('@/lib/db');
 vi.mock('@/lib/yahoo');
-vi.mock('@/lib/utils', () => ({ sleep: vi.fn(), randomInt: () => 0 }));
 
 const request = (authorization?: string) =>
   new NextRequest('http://localhost/api/cron', {
@@ -17,16 +15,16 @@ const request = (authorization?: string) =>
   });
 
 beforeEach(() => {
-  vi.mocked(db.getAllTickers).mockResolvedValue([]);
-  vi.mocked(db.getLatestFetchTimes).mockResolvedValue(new Map());
-  vi.mocked(db.getRecentlyViewedTickers).mockResolvedValue([]);
-  vi.mocked(db.saveMetrics).mockResolvedValue(1);
-  vi.mocked(fetchStockMetrics).mockImplementation(async (Ticker) => makeMetrics({ Ticker }));
+  clearMarketCache();
+  vi.mocked(fetchStockMetrics).mockImplementation(async (Ticker) =>
+    makeMetrics({ Ticker, Sector: 'Information Technology' })
+  );
 });
 
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.resetAllMocks();
+  clearMarketCache();
 });
 
 describe('cron authentication', () => {
@@ -35,7 +33,7 @@ describe('cron authentication', () => {
     for (const auth of [undefined, 'Bearer ', 'Bearer undefined']) {
       expect((await GET(request(auth))).status).toBe(401);
     }
-    expect(db.getAllTickers).not.toHaveBeenCalled();
+    expect(fetchStockMetrics).not.toHaveBeenCalled();
   });
 
   it('rejects a missing or wrong token', async () => {
@@ -43,37 +41,49 @@ describe('cron authentication', () => {
     for (const auth of [undefined, 'Bearer wrong', 'secret']) {
       expect((await GET(request(auth))).status).toBe(401);
     }
-    expect(db.getAllTickers).not.toHaveBeenCalled();
+    expect(fetchStockMetrics).not.toHaveBeenCalled();
   });
 });
 
-describe('cron run', () => {
-  const fetched = () => vi.mocked(fetchStockMetrics).mock.calls.map(([ticker]) => ticker);
-
+describe('cron cache revalidation and universe warming', () => {
   beforeEach(() => vi.stubEnv('CRON_SECRET', 'secret'));
 
-  it('populates missing tickers in priority order', async () => {
+  it('warms the full curated universe and returns refreshed, failed, universeSize, and refreshedAt', async () => {
     const res = await GET(request('Bearer secret'));
     expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ populated: 15, refreshed: 0 });
-    expect(fetched()).toEqual(PRIORITIZED_TICKERS.slice(0, 15));
-    expect(db.pruneOldMetrics).toHaveBeenCalled();
+    const body = await res.json();
+
+    expect(body).toMatchObject({
+      refreshed: UNIVERSE_TICKERS.length,
+      failed: 0,
+      universeSize: UNIVERSE_TICKERS.length,
+      timedOut: false,
+    });
+    expect(Date.parse(body.refreshedAt)).not.toBeNaN();
+    expect(fetchStockMetrics).toHaveBeenCalledTimes(UNIVERSE_TICKERS.length);
+
+    // Subsequent universe read is served from the warmed cache without re-fetching.
+    vi.mocked(fetchStockMetrics).mockClear();
+    const cached = await getUniverseMetrics();
+    expect(cached).toHaveLength(UNIVERSE_TICKERS.length);
+    expect(fetchStockMetrics).not.toHaveBeenCalled();
   });
 
-  it('refreshes recently viewed tickers first, then the oldest, skipping fresh ones', async () => {
-    const [fresh, newer, older] = PRIORITIZED_TICKERS;
-    vi.mocked(db.getAllTickers).mockResolvedValue([...PRIORITIZED_TICKERS, 'VIEWED']);
-    vi.mocked(db.getRecentlyViewedTickers).mockResolvedValue(['VIEWED']);
-    const times = new Map(PRIORITIZED_TICKERS.map((t) => [t, new Date().toISOString()]));
-    times.set(newer, '2020-02-01T00:00:00Z');
-    times.set(older, '2020-01-01T00:00:00Z');
-    times.set('VIEWED', '2020-03-01T00:00:00Z');
-    vi.mocked(db.getLatestFetchTimes).mockResolvedValue(times);
+  it('reports partial failures without failing the cron run', async () => {
+    const failing = new Set(UNIVERSE_TICKERS.slice(0, 3));
+    vi.mocked(fetchStockMetrics).mockImplementation(async (Ticker) => {
+      if (failing.has(Ticker)) return null;
+      return makeMetrics({ Ticker, Sector: 'Information Technology' });
+    });
 
     const res = await GET(request('Bearer secret'));
-    expect(await res.json()).toMatchObject({ populated: 0, refreshed: 3 });
-    expect(fetched()).toEqual(['VIEWED', older, newer]);
-    expect(fetched()).not.toContain(fresh);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body).toMatchObject({
+      refreshed: UNIVERSE_TICKERS.length - 3,
+      failed: 3,
+      universeSize: UNIVERSE_TICKERS.length,
+    });
   });
 });
 

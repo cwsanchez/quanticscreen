@@ -156,7 +156,7 @@ export default function ScreenerPage() {
   const results = response?.results ?? NO_RESULTS;
   const sectors = response?.sectors ?? [];
 
-  // ISO timestamps from the database share one format, so they sort as text.
+  // ISO timestamps share one format, so they sort as text.
   const fetchTimes = results.flatMap((r) => r.metrics.fetch_timestamp || []).sort();
   const oldestFetch = fetchTimes[0];
   const newestFetch = fetchTimes[fetchTimes.length - 1];
@@ -590,7 +590,7 @@ export default function ScreenerPage() {
                       className="px-3 py-12 text-center text-muted-foreground"
                     >
                       {results.length === 0
-                        ? 'No stocks in the database yet. Search for a ticker to add one.'
+                        ? 'No stocks loaded yet. Refresh or search for a ticker.'
                         : 'No stocks match these filters.'}
                     </td>
                   </tr>

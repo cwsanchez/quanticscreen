@@ -769,9 +769,9 @@ export default function StockDetail({ symbol, onBack }: StockDetailProps) {
                   />
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">SEC EDGAR</span>
-                  <span className={dataHealth.edgarAvailable ? 'text-emerald-400' : 'text-muted-foreground'}>
-                    {fundamentalsLoading ? 'Loading…' : dataHealth.edgarAvailable ? 'Available' : 'Unavailable'}
+                  <span className="text-muted-foreground">Source</span>
+                  <span className="text-foreground">
+                    {fundamentalsLoading ? 'Loading…' : 'Yahoo Finance'}
                   </span>
                 </div>
                 {(dataHealth.staleCount > 0 || dataHealth.differsCount > 0) && (

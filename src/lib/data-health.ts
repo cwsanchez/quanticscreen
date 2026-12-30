@@ -1,8 +1,5 @@
 import type {
   DataHealthMetric,
-  EdgarCacheStatus,
-  EdgarFundamentals,
-  EdgarServiceHealth,
   MergedMetric,
   MetricUnit,
   OverallDataHealthResponse,
@@ -11,13 +8,10 @@ import type {
   StockFundamentals,
   StockMetrics,
 } from '@/types';
-import { mergeFundamentals, VERIFICATION_TOLERANCE } from './fundamentals';
+import { buildFundamentals } from './fundamentals';
 
 /** Yahoo Finance metrics older than 3 days (72 hours) are flagged as stale. */
 export const YAHOO_STALE_DAYS = 3;
-/** SEC EDGAR fundamentals whose period end is older than 15 months (~456 days) are flagged as stale. */
-export const EDGAR_STALE_MONTHS = 15;
-const EDGAR_STALE_DAYS = Math.round(EDGAR_STALE_MONTHS * 30.4375); // 457 days
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
 export function isYahooStale(
@@ -30,25 +24,24 @@ export function isYahooStale(
   return nowMs - ts > YAHOO_STALE_DAYS * MS_PER_DAY;
 }
 
-export function isEdgarAsOfStale(
-  periodEnd: string | null | undefined,
-  nowMs = Date.now()
-): boolean {
-  if (!periodEnd) return false;
-  const ts = Date.parse(
-    /^\d{4}-\d{2}-\d{2}$/.test(periodEnd) ? `${periodEnd}T00:00:00Z` : periodEnd
-  );
+/** Statement period ends (YYYY-MM-DD) older than 15 months are flagged as stale. */
+export const PERIOD_STALE_MONTHS = 15;
+const PERIOD_STALE_DAYS = Math.round(PERIOD_STALE_MONTHS * 30.4375);
+
+function isPeriodEndStale(periodEnd: string, nowMs: number): boolean {
+  const ts = Date.parse(`${periodEnd}T00:00:00Z`);
   if (Number.isNaN(ts)) return false;
-  return nowMs - ts > EDGAR_STALE_DAYS * MS_PER_DAY;
+  return nowMs - ts > PERIOD_STALE_DAYS * MS_PER_DAY;
 }
 
 function isMetricStale(
   metric: Pick<DataHealthMetric, 'missing' | 'source' | 'asOf'>,
   nowMs: number
 ): boolean {
-  if (metric.missing || !metric.source) return false;
-  if (metric.source === 'SEC EDGAR') {
-    return isEdgarAsOfStale(metric.asOf, nowMs);
+  if (metric.missing || !metric.source || !metric.asOf) return false;
+  // Statement figures carry a period-end date; snapshots carry a fetch timestamp.
+  if (/^\d{4}-\d{2}-\d{2}$/.test(metric.asOf)) {
+    return isPeriodEndStale(metric.asOf, nowMs);
   }
   return isYahooStale(metric.asOf, nowMs);
 }
@@ -112,7 +105,7 @@ function toYahooHealthMetric(
 
 /**
  * Builds the per-stock Data Health report across 28 metrics
- * (16 EDGAR/merged fundamentals + 12 Yahoo valuation/market metrics).
+ * (16 fundamentals + 12 valuation/market metrics, all from Yahoo Finance).
  */
 export function buildStockDataHealth(
   yahoo: StockMetrics | null,
@@ -120,12 +113,12 @@ export function buildStockDataHealth(
   nowMs = Date.now()
 ): StockDataHealth {
   const ticker = fundamentals?.ticker ?? yahoo?.Ticker ?? '';
-  const merged = fundamentals ?? mergeFundamentals(ticker, null, yahoo);
+  const merged = fundamentals ?? buildFundamentals(ticker, null, yahoo);
   const ttm = merged.ttm;
   const fetchTs = yahoo?.fetch_timestamp ?? null;
 
   const metrics: DataHealthMetric[] = [
-    // Fundamentals (16) — EDGAR preferred, Yahoo fallback where available
+    // Fundamentals (16) — Yahoo Finance
     toHealthMetric('revenue', 'Revenue (TTM)', 'Fundamentals', 'currency', ttm.revenue, nowMs),
     toHealthMetric('netIncome', 'Net Income (TTM)', 'Fundamentals', 'currency', ttm.netIncome, nowMs),
     toHealthMetric('dilutedEps', 'Diluted EPS (TTM)', 'Fundamentals', 'eps', ttm.dilutedEps, nowMs),
@@ -166,7 +159,6 @@ export function buildStockDataHealth(
   const staleCount = metrics.filter((m) => m.stale).length;
   const differsCount = metrics.filter((m) => m.verification === 'differs').length;
   const yahooStale = isYahooStale(fetchTs, nowMs);
-  const edgarStale = metrics.some((m) => m.source === 'SEC EDGAR' && m.stale);
 
   return {
     ticker,
@@ -175,14 +167,13 @@ export function buildStockDataHealth(
     missingCount,
     staleCount,
     differsCount,
-    edgarAvailable: merged.edgarAvailable,
+    fundamentalsAvailable: merged.fundamentalsAvailable,
     yahooStale,
-    edgarStale,
     metrics,
   };
 }
 
-/** Core Yahoo metrics cached per stock (used for overall health when EDGAR is not cached). */
+/** Core Yahoo metrics cached per stock, used for the overall health overview. */
 export const YAHOO_CORE_KEYS: Array<keyof StockMetrics> = [
   'Current Price',
   'Market Cap',
@@ -205,28 +196,13 @@ export const YAHOO_CORE_KEYS: Array<keyof StockMetrics> = [
   'Dividend Yield',
 ];
 
-function latestEdgarAsOf(edgar: EdgarFundamentals): string | null {
-  const dates = [
-    edgar.ttm.revenue?.periodEnd,
-    edgar.ttm.netIncome?.periodEnd,
-    edgar.ttm.operatingCashFlow?.periodEnd,
-    edgar.ttm.stockholdersEquity?.periodEnd,
-    edgar.ttm.cash?.periodEnd,
-  ].filter((d): d is string => typeof d === 'string' && d.length > 0);
-  if (dates.length === 0) return null;
-  return dates.reduce((max, d) => (d > max ? d : max));
-}
-
 /**
- * Builds the overall data-health overview across the tracked universe.
- * Uses cached Yahoo metrics plus whatever EDGAR data is already cached in memory
- * so loading `/data-health` never triggers bulk SEC requests.
+ * Builds the overall data-health overview across the tracked universe from the
+ * cached Yahoo Finance metrics. Source for every metric: Yahoo Finance.
  */
 export function buildOverallDataHealth(
   allMetrics: StockMetrics[],
-  getCachedEdgar: (ticker: string) => EdgarFundamentals | null | undefined,
-  nowMs = Date.now(),
-  edgarService?: EdgarServiceHealth
+  nowMs = Date.now()
 ): OverallDataHealthResponse {
   const stocks: OverallStockHealthRow[] = allMetrics.map((m) => {
     const yahooTotal = YAHOO_CORE_KEYS.length;
@@ -235,38 +211,8 @@ export function buildOverallDataHealth(
       return typeof v === 'number' && Number.isFinite(v);
     }).length;
     const yahooStale = isYahooStale(m.fetch_timestamp, nowMs);
-
-    const cached = getCachedEdgar(m.Ticker);
-    let edgarStatus: EdgarCacheStatus = 'not_loaded';
-    if (cached === null) edgarStatus = 'unavailable';
-    else if (cached !== undefined) edgarStatus = 'cached';
-
-    if (cached) {
-      const merged = mergeFundamentals(m.Ticker, cached, m);
-      const health = buildStockDataHealth(m, merged, nowMs);
-      const asOf = latestEdgarAsOf(cached);
-      return {
-        ticker: m.Ticker,
-        companyName: m['Company Name'],
-        sector: m.Sector,
-        available: health.available,
-        total: health.total,
-        coveragePct: Math.round((health.available / health.total) * 100),
-        missingCount: health.missingCount,
-        staleCount: health.staleCount,
-        differsCount: health.differsCount,
-        yahooAvailable,
-        yahooTotal,
-        yahooStale,
-        edgarStatus,
-        edgarAsOf: asOf,
-        edgarStale: health.edgarStale,
-        lastFetch: m.fetch_timestamp ?? null,
-      };
-    }
-
     const missingCount = yahooTotal - yahooAvailable;
-    const staleCount = yahooStale ? yahooAvailable : 0;
+
     return {
       ticker: m.Ticker,
       companyName: m['Company Name'],
@@ -275,14 +221,11 @@ export function buildOverallDataHealth(
       total: yahooTotal,
       coveragePct: Math.round((yahooAvailable / yahooTotal) * 100),
       missingCount,
-      staleCount,
+      staleCount: yahooStale ? yahooAvailable : 0,
       differsCount: 0,
       yahooAvailable,
       yahooTotal,
       yahooStale,
-      edgarStatus,
-      edgarAsOf: null,
-      edgarStale: false,
       lastFetch: m.fetch_timestamp ?? null,
     };
   });
@@ -296,56 +239,22 @@ export function buildOverallDataHealth(
           stocks.reduce((sum, s) => sum + s.coveragePct, 0) / totalStocks
         )
       : 0;
-  const staleStocksCount = stocks.filter((s) => s.yahooStale || s.edgarStale).length;
-  const totalMissingMetrics = stocks.reduce((sum, s) => sum + s.missingCount, 0);
-  const edgarCachedCount = stocks.filter((s) => s.edgarStatus === 'cached').length;
-  const edgarUnavailableCount = stocks.filter(
-    (s) => s.edgarStatus === 'unavailable'
-  ).length;
-  const edgarDiffersCount = stocks.reduce((sum, s) => sum + s.differsCount, 0);
-
-  const resolvedEdgarService: EdgarServiceHealth = edgarService ?? {
-    status:
-      edgarCachedCount > 0
-        ? 'live'
-        : edgarUnavailableCount > 0
-          ? 'degraded'
-          : 'idle',
-    userAgentConfigured: Boolean(process.env.SEC_USER_AGENT?.trim()),
-    lastSuccessAt: null,
-    lastErrorAt: null,
-    lastErrorReason: null,
-    consecutiveFailures: edgarUnavailableCount > 0 && edgarCachedCount === 0 ? 1 : 0,
-  };
-
-  const note =
-    resolvedEdgarService.status === 'degraded'
-      ? `SEC EDGAR is currently degraded or unavailable${
-          resolvedEdgarService.lastErrorReason
-            ? ` (${resolvedEdgarService.lastErrorReason})`
-            : ''
-        }. QuanticScreen is automatically falling back to Yahoo Finance metrics without interruption.`
-      : 'Overall health combines cached Yahoo Finance metrics with lazily loaded SEC EDGAR filings. ' +
-        'EDGAR filings are fetched on demand when you open a stock detail page so this overview never bursts requests against SEC.';
 
   return {
     generatedAt: new Date(nowMs).toISOString(),
-    edgarService: resolvedEdgarService,
     summary: {
       totalStocks,
       avgCoveragePct,
-      staleStocksCount,
-      totalMissingMetrics,
-      edgarCachedCount,
-      edgarUnavailableCount,
-      edgarDiffersCount,
+      staleStocksCount: stocks.filter((s) => s.yahooStale).length,
+      totalMissingMetrics: stocks.reduce((sum, s) => sum + s.missingCount, 0),
     },
     thresholds: {
       yahooStaleDays: YAHOO_STALE_DAYS,
-      edgarStaleMonths: EDGAR_STALE_MONTHS,
-      verificationTolerancePct: Math.round(VERIFICATION_TOLERANCE * 100),
+      periodStaleMonths: PERIOD_STALE_MONTHS,
     },
-    note,
+    note:
+      'Source: Yahoo Finance. Every metric on QuanticScreen comes from Yahoo Finance, ' +
+      'cached on the server for up to 24 hours.',
     stocks,
   };
 }

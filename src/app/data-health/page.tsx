@@ -20,11 +20,9 @@ import { Skeleton } from '@/components/ui/skeleton';
 import {
   EMPTY,
   formatDateTime,
-  formatIsoDate,
   formatRelativeTime,
 } from '@/lib/format';
 import type {
-  EdgarCacheStatus,
   OverallDataHealthResponse,
   OverallStockHealthRow,
 } from '@/types';
@@ -35,16 +33,9 @@ type SortKey =
   | 'coveragePct'
   | 'missingCount'
   | 'staleCount'
-  | 'edgarStatus'
   | 'lastFetch';
 
-type QuickFilter = 'all' | 'stale' | 'incomplete' | 'edgar_cached';
-
-const EDGAR_ORDER: Record<EdgarCacheStatus, number> = {
-  cached: 0,
-  unavailable: 1,
-  not_loaded: 2,
-};
+type QuickFilter = 'all' | 'stale' | 'incomplete';
 
 function SummaryCard({
   label,
@@ -77,44 +68,6 @@ function SummaryCard({
         {sub && <p className="mt-0.5 text-[11px] text-muted-foreground">{sub}</p>}
       </CardContent>
     </Card>
-  );
-}
-
-function EdgarBadge({
-  status,
-  asOf,
-  stale,
-}: {
-  status: EdgarCacheStatus;
-  asOf: string | null;
-  stale: boolean;
-}) {
-  if (status === 'cached') {
-    return (
-      <div className="flex flex-col items-start gap-0.5">
-        <Badge
-          variant={stale ? 'warning' : 'success'}
-          className="text-[10px] font-normal"
-        >
-          {stale ? 'Cached (stale)' : 'Cached'}
-        </Badge>
-        {asOf && (
-          <span className="text-[10px] text-muted-foreground tabular-nums">
-            As of {formatIsoDate(asOf)}
-          </span>
-        )}
-      </div>
-    );
-  }
-  if (status === 'unavailable') {
-    return (
-      <Badge variant="outline" className="text-[10px] font-normal text-muted-foreground">
-        Unavailable
-      </Badge>
-    );
-  }
-  return (
-    <span className="text-[11px] text-muted-foreground">Not loaded yet</span>
   );
 }
 
@@ -191,9 +144,8 @@ export default function DataHealthPage() {
       ) {
         return false;
       }
-      if (quickFilter === 'stale') return s.yahooStale || s.edgarStale;
+      if (quickFilter === 'stale') return s.yahooStale;
       if (quickFilter === 'incomplete') return s.missingCount > 0;
-      if (quickFilter === 'edgar_cached') return s.edgarStatus === 'cached';
       return true;
     });
 
@@ -210,8 +162,6 @@ export default function DataHealthPage() {
           return (a.missingCount - b.missingCount) * dir;
         case 'staleCount':
           return (a.staleCount - b.staleCount) * dir;
-        case 'edgarStatus':
-          return (EDGAR_ORDER[a.edgarStatus] - EDGAR_ORDER[b.edgarStatus]) * dir;
         case 'lastFetch':
           return (a.lastFetch ?? '').localeCompare(b.lastFetch ?? '') * dir;
       }
@@ -281,7 +231,7 @@ export default function DataHealthPage() {
             <SummaryCard
               label="Stale Stocks"
               value={String(report.summary.staleStocksCount)}
-              sub={`Yahoo > ${report.thresholds.yahooStaleDays}d or EDGAR > ${report.thresholds.edgarStaleMonths}m`}
+              sub={`Yahoo snapshot > ${report.thresholds.yahooStaleDays} days old`}
               highlight={report.summary.staleStocksCount > 0 ? 'warning' : 'success'}
             />
             <SummaryCard
@@ -290,53 +240,12 @@ export default function DataHealthPage() {
               sub="Across active sources"
             />
             <SummaryCard
-              label="SEC EDGAR"
-              value={
-                report.edgarService?.status === 'degraded'
-                  ? 'Degraded'
-                  : report.edgarService?.status === 'live'
-                    ? `Live (${report.summary.edgarCachedCount}/${report.summary.totalStocks})`
-                    : `${report.summary.edgarCachedCount}/${report.summary.totalStocks}`
-              }
-              sub={
-                report.edgarService?.status === 'degraded'
-                  ? 'Yahoo-only fallback active'
-                  : report.summary.edgarUnavailableCount > 0
-                    ? `${report.summary.edgarUnavailableCount} unavailable · Yahoo fallback`
-                    : report.summary.edgarDiffersCount > 0
-                      ? `${report.summary.edgarDiffersCount} values differ from Yahoo`
-                      : 'Fetched lazily per stock'
-              }
-              highlight={
-                report.edgarService?.status === 'degraded'
-                  ? 'warning'
-                  : report.edgarService?.status === 'live'
-                    ? 'success'
-                    : undefined
-              }
+              label="Source"
+              value="Yahoo Finance"
+              sub="All metrics"
+              highlight="success"
             />
           </div>
-
-          {report.edgarService?.status === 'degraded' && (
-            <Card className="border-amber-500/40 bg-amber-500/5">
-              <CardContent className="flex items-start gap-2.5 p-3.5 text-xs text-amber-400">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                <div>
-                  <p className="font-medium">
-                    SEC EDGAR is currently degraded — running in Yahoo-only fallback mode.
-                  </p>
-                  <p className="mt-0.5 text-amber-300/80">
-                    {report.edgarService.lastErrorReason
-                      ? `Last error: ${report.edgarService.lastErrorReason}. `
-                      : ''}
-                    {!report.edgarService.userAgentConfigured
-                      ? 'Set SEC_USER_AGENT ("AppName contact@example.com") in your environment so SEC accepts requests.'
-                      : 'Yahoo Finance metrics remain live and unaffected.'}
-                  </p>
-                </div>
-              </CardContent>
-            </Card>
-          )}
 
           {/* Explanation Banner */}
           <Card className="border-border/30 bg-card/30">
@@ -348,14 +257,6 @@ export default function DataHealthPage() {
                   Stale thresholds: Yahoo Finance snapshots older than{' '}
                   <strong className="text-foreground">
                     {report.thresholds.yahooStaleDays} days
-                  </strong>
-                  ; SEC EDGAR period ends older than{' '}
-                  <strong className="text-foreground">
-                    {report.thresholds.edgarStaleMonths} months
-                  </strong>
-                  . Cross-source verification tolerance:{' '}
-                  <strong className="text-foreground">
-                    ±{report.thresholds.verificationTolerancePct}%
                   </strong>
                   .
                 </p>
@@ -386,7 +287,6 @@ export default function DataHealthPage() {
                         ['all', 'All'],
                         ['stale', 'Stale'],
                         ['incomplete', 'Has Missing'],
-                        ['edgar_cached', 'EDGAR Cached'],
                       ] as const
                     ).map(([mode, label]) => (
                       <button
@@ -451,12 +351,6 @@ export default function DataHealthPage() {
                           activeKey={sortKey}
                           onSort={toggleSort}
                           align="right"
-                        />
-                        <SortableTh
-                          label="SEC EDGAR"
-                          sortKey="edgarStatus"
-                          activeKey={sortKey}
-                          onSort={toggleSort}
                         />
                         <SortableTh
                           label="Last Yahoo Fetch"
@@ -528,18 +422,6 @@ export default function DataHealthPage() {
                               </Badge>
                             ) : (
                               <span className="text-muted-foreground">0</span>
-                            )}
-                          </td>
-                          <td className="px-3 py-2.5">
-                            <EdgarBadge
-                              status={s.edgarStatus}
-                              asOf={s.edgarAsOf}
-                              stale={s.edgarStale}
-                            />
-                            {s.differsCount > 0 && (
-                              <div className="mt-0.5 text-[10px] text-amber-400">
-                                {s.differsCount} differ from Yahoo
-                              </div>
                             )}
                           </td>
                           <td className="whitespace-nowrap py-2.5 pl-3 text-right tabular-nums">

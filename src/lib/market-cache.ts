@@ -155,7 +155,7 @@ export function safeRevalidateTag(tag: string): void {
     revalidateTag(tag, { expire: 0 });
   } catch (err) {
     if (!isNextCacheUnavailableError(err)) {
-      console.error(`Failed to revalidate cache tag "${tag}":`, err);
+      console.error("Failed to revalidate cache tag \"%s\":", tag, err);
     }
   }
 }
@@ -241,7 +241,7 @@ async function fetchTickersConcurrently(
       if (!fetched) return null;
       return ensureTimestamp(fetched);
     } catch (err) {
-      console.error(`Failed to fetch metrics for ${ticker}:`, err);
+      console.error("Failed to fetch metrics for %s:", ticker, err);
       return null;
     }
   });
@@ -507,7 +507,7 @@ export async function getCachedYahooFundamentals(
     return value;
   } catch (err) {
     if (!(err instanceof EmptyFetchError)) {
-      console.error(`Yahoo fundamentals fetch failed for ${normalized}:`, err);
+      console.error("Yahoo fundamentals fetch failed for %s:", normalized, err);
     }
     return null;
   }

@@ -98,7 +98,7 @@ export const FACTORS: Record<FactorKey, FactorDef> = {
     label: 'Growth',
     weight: 1,
     metrics: [
-      { label: 'Revenue growth', unit: 'percent', getValue: metric('Revenue Growth') },
+      { label: 'Revenue growth (Q YoY)', unit: 'percent', getValue: metric('Revenue Growth') },
       { label: 'Earnings growth', unit: 'percent', getValue: metric('Earnings Growth') },
     ],
   },

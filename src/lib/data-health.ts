@@ -130,7 +130,7 @@ export function buildStockDataHealth(
     toHealthMetric('operatingCashFlow', 'Operating Cash Flow (TTM)', 'Fundamentals', 'currency', ttm.operatingCashFlow, nowMs),
     toHealthMetric('capex', 'Capital Expenditures (TTM)', 'Fundamentals', 'currency', ttm.capex, nowMs),
     toHealthMetric('freeCashFlow', 'Free Cash Flow (TTM)', 'Fundamentals', 'currency', ttm.freeCashFlow, nowMs),
-    toHealthMetric('revenueGrowthYoY', 'Revenue Growth (YoY)', 'Fundamentals', 'percent', ttm.revenueGrowthYoY, nowMs),
+    toHealthMetric('revenueGrowthYoY', 'Revenue Growth (Q YoY)', 'Fundamentals', 'percent', ttm.revenueGrowthYoY, nowMs),
     toHealthMetric('netMargin', 'Net Margin', 'Fundamentals', 'percent', ttm.netMargin, nowMs),
     toHealthMetric('fcfMargin', 'FCF Margin', 'Fundamentals', 'percent', ttm.fcfMargin, nowMs),
     toHealthMetric('roe', 'Return on Equity (ROE)', 'Fundamentals', 'percent', ttm.roe, nowMs),

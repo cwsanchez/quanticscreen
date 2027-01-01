@@ -29,6 +29,8 @@ export function DataBackupCard({ store }: { store: LocalStoreData }) {
   const watchlistCount = store.watchlist.length;
   const notesCount = Object.keys(store.notes).length;
   const snapshotDays = Object.keys(store.snapshots).length;
+  const savedScreensCount = store.savedScreens?.length ?? 0;
+  const savedStrategiesCount = store.savedStrategies?.length ?? 0;
 
   const handleExport = () => {
     const json = exportStoreToJson(store);
@@ -133,6 +135,18 @@ export function DataBackupCard({ store }: { store: LocalStoreData }) {
               {snapshotDays}/{MAX_SNAPSHOT_DAYS} days
             </strong>
           </span>
+          {savedScreensCount > 0 && (
+            <span>
+              Saved screens:{' '}
+              <strong className="text-foreground tabular-nums">{savedScreensCount}</strong>
+            </span>
+          )}
+          {savedStrategiesCount > 0 && (
+            <span>
+              Strategies:{' '}
+              <strong className="text-foreground tabular-nums">{savedStrategiesCount}</strong>
+            </span>
+          )}
           <span className="text-[11px]">
             Stored locally in this browser — export periodically to back up or transfer devices.
           </span>

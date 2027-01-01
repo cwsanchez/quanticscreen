@@ -25,12 +25,22 @@ import {
   ChevronLeft,
   ChevronRight,
   Columns3,
+  Save,
+  Trash2,
   X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent } from '@/components/ui/card';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
@@ -40,11 +50,16 @@ import { getNullableNumber, NEGATIVE_FLAGS, FLAG_NAMES } from '@/lib/processor';
 import { FACTOR_KEYS, FACTORS } from '@/lib/factors';
 import {
   DATASETS,
+  DEFAULT_SCREENER_STATE,
+  METRIC_FILTERS,
+  countActiveMetricFilters,
   getScore,
   matchesDataset,
+  meetsMetricFilters,
   meetsMinScores,
   type Dataset,
-  type MinScores,
+  type MetricFilterKey,
+  type ScreenerFilterState,
   type ScoreKey,
 } from '@/lib/screener';
 import {
@@ -57,9 +72,18 @@ import {
   formatRelativeTime,
 } from '@/lib/format';
 import { toCsv } from '@/lib/utils';
-import { getLocalCalendarDate, recordDailySnapshot } from '@/lib/local-store';
+import {
+  MAX_SAVED_NAME_LENGTH,
+  deleteNamedScreen,
+  getLocalCalendarDate,
+  recordDailySnapshot,
+  saveNamedScreen,
+  saveScreenerState,
+} from '@/lib/local-store';
+import { useLocalStore } from '@/lib/useLocalStore';
 import { buildSnapshotsFromScreenerResults } from '@/lib/snapshots';
 import type { ScreenerResult } from '@/types';
+import { toast } from 'sonner';
 
 const columnHelper = createColumnHelper<ScreenerResult>();
 
@@ -125,25 +149,124 @@ async function fetchScreener(key: string, preset: string): Promise<ScreenerRespo
 
 export default function ScreenerPage() {
   const router = useRouter();
+  const store = useLocalStore();
   const [response, setResponse] = useState<ScreenerResponse | null>(null);
   const [reloadCount, setReloadCount] = useState(0);
-  const [preset, setPreset] = useState('Overall');
-  const [search, setSearch] = useState('');
-  const [dataset, setDataset] = useState<Dataset>('All');
-  const [selectedSector, setSelectedSector] = useState('');
-  const [excludeNegative, setExcludeNegative] = useState(false);
-  const [requireFlags, setRequireFlags] = useState<string[]>([]);
-  const [minScores, setMinScores] = useState<MinScores>({});
-  const [flagMatch, setFlagMatch] = useState<'Any' | 'All'>('Any');
+  const [localFilterState, setLocalFilterState] = useState<ScreenerFilterState | null>(null);
+  const [activeSavedScreen, setActiveSavedScreen] = useState<string>('');
+  const [saveDialogOpen, setSaveDialogOpen] = useState(false);
+  const [screenNameDraft, setScreenNameDraft] = useState('');
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [sorting, setSorting] = useState<SortingState>([{ id: 'composite', desc: true }]);
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([]);
   const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({});
   const [showFilters, setShowFilters] = useState(false);
   const [showColumns, setShowColumns] = useState(false);
 
-  // Load on mount, and again whenever the preset changes or a reload is requested.
+  // Hydrate last-used filter state from localStorage after mount via useLocalStore
+  // (which returns null during SSR/hydration to prevent hydration mismatch).
+  const filterState: ScreenerFilterState =
+    localFilterState ?? store?.screenerState ?? DEFAULT_SCREENER_STATE;
+
+  const {
+    preset,
+    search,
+    dataset,
+    selectedSector,
+    excludeNegative,
+    requireFlags,
+    minScores,
+    flagMatch,
+    metricFilters,
+  } = filterState;
+
+  const savedScreens = useMemo(() => store?.savedScreens ?? [], [store]);
+  const activeMetricFilterCount = useMemo(
+    () => countActiveMetricFilters(metricFilters),
+    [metricFilters]
+  );
+
+  const selectedSavedScreen = useMemo(
+    () => savedScreens.find((s) => s.name === activeSavedScreen) ?? null,
+    [savedScreens, activeSavedScreen]
+  );
+
+  const updateFilterState = (
+    updater: (prev: ScreenerFilterState) => ScreenerFilterState
+  ) => {
+    const next = updater(filterState);
+    setLocalFilterState(next);
+    saveScreenerState(next);
+  };
+
+  const updateMetricFilter = (
+    key: MetricFilterKey,
+    bound: 'min' | 'max',
+    rawValue: string
+  ) => {
+    updateFilterState((prev) => {
+      const current = prev.metricFilters[key] ?? {};
+      const parsed = rawValue === '' ? undefined : Number(rawValue);
+      const nextVal = parsed !== undefined && Number.isFinite(parsed) ? parsed : undefined;
+      const nextRange = { ...current, [bound]: nextVal };
+      const nextFilters = { ...prev.metricFilters };
+      if (nextRange.min === undefined && nextRange.max === undefined) {
+        delete nextFilters[key];
+      } else {
+        nextFilters[key] = nextRange;
+      }
+      return { ...prev, metricFilters: nextFilters };
+    });
+  };
+
+  const clearMetricFilters = () => {
+    updateFilterState((prev) => ({ ...prev, metricFilters: {} }));
+  };
+
+  const handleApplySavedScreen = (name: string) => {
+    const target = savedScreens.find((s) => s.name === name);
+    if (!target) return;
+    setLocalFilterState(target.state);
+    saveScreenerState(target.state);
+    setActiveSavedScreen(target.name);
+    toast.success(`Applied screen "${target.name}"`);
+  };
+
+  const openSaveDialog = () => {
+    setScreenNameDraft(selectedSavedScreen?.name ?? '');
+    setSaveError(null);
+    setSaveDialogOpen(true);
+  };
+
+  const handleSaveScreen = (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = saveNamedScreen(screenNameDraft, filterState);
+    if (!res.ok) {
+      setSaveError(res.error);
+      return;
+    }
+    const existed = savedScreens.some((s) => s.name === res.value.name);
+    setActiveSavedScreen(res.value.name);
+    setSaveDialogOpen(false);
+    setSaveError(null);
+    toast.success(
+      existed ? `Updated screen "${res.value.name}"` : `Saved screen "${res.value.name}"`
+    );
+  };
+
+  const handleDeleteSavedScreen = () => {
+    if (!selectedSavedScreen) return;
+    const name = selectedSavedScreen.name;
+    deleteNamedScreen(name);
+    setActiveSavedScreen('');
+    toast.success(`Deleted screen "${name}"`);
+  };
+
+  // Load once hydrated, and again whenever the preset changes or a reload is requested.
+  const storeReady = store !== null;
   const requestKey = `${preset}:${reloadCount}`;
   useEffect(() => {
+    if (!storeReady) return;
     let cancelled = false;
     fetchScreener(requestKey, preset).then((res) => {
       if (!cancelled) {
@@ -157,7 +280,7 @@ export default function ScreenerPage() {
     return () => {
       cancelled = true;
     };
-  }, [requestKey, preset]);
+  }, [storeReady, requestKey, preset]);
 
   const reload = () => setReloadCount((n) => n + 1);
   const loading = response?.key !== requestKey;
@@ -186,6 +309,10 @@ export default function ScreenerPage() {
 
     r = r.filter((x) => meetsMinScores(x.factors, minScores));
 
+    if (activeMetricFilterCount > 0) {
+      r = r.filter((x) => meetsMetricFilters(x.metrics, metricFilters));
+    }
+
     if (excludeNegative) {
       r = r.filter((x) => !x.flags.some((f) => NEGATIVE_FLAGS.has(f)));
     }
@@ -199,7 +326,18 @@ export default function ScreenerPage() {
     }
 
     return r;
-  }, [results, search, dataset, selectedSector, minScores, excludeNegative, requireFlags, flagMatch]);
+  }, [
+    results,
+    search,
+    dataset,
+    selectedSector,
+    minScores,
+    metricFilters,
+    activeMetricFilterCount,
+    excludeNegative,
+    requireFlags,
+    flagMatch,
+  ]);
 
   const columns = useMemo(
     () => [
@@ -379,6 +517,11 @@ export default function ScreenerPage() {
           <Button variant="outline" size="sm" onClick={() => setShowFilters(!showFilters)}>
             <Filter className="mr-1 h-3 w-3" />
             Filters
+            {activeMetricFilterCount > 0 && (
+              <Badge variant="secondary" className="ml-1.5 h-4 px-1.5 text-[10px] tabular-nums">
+                {activeMetricFilterCount}
+              </Badge>
+            )}
           </Button>
           <Button variant="outline" size="sm" onClick={() => setShowColumns(!showColumns)}>
             <Columns3 className="mr-1 h-3 w-3" />
@@ -394,9 +537,12 @@ export default function ScreenerPage() {
       {showFilters && (
         <Card className="border-border/30 bg-card/50">
           <CardContent className="grid gap-4 p-4 sm:grid-cols-2 lg:grid-cols-4">
-            <div>
+            <div className="min-w-0">
               <Label className="mb-1.5 block text-xs">Preset</Label>
-              <Select value={preset} onValueChange={setPreset}>
+              <Select
+                value={preset}
+                onValueChange={(v) => updateFilterState((prev) => ({ ...prev, preset: v }))}
+              >
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent>
                   {['Overall', 'Value', 'Growth', 'Momentum', 'Quality'].map((p) => (
@@ -405,9 +551,14 @@ export default function ScreenerPage() {
                 </SelectContent>
               </Select>
             </div>
-            <div>
+            <div className="min-w-0">
               <Label className="mb-1.5 block text-xs">Dataset</Label>
-              <Select value={dataset} onValueChange={(v) => setDataset(v as Dataset)}>
+              <Select
+                value={dataset}
+                onValueChange={(v) =>
+                  updateFilterState((prev) => ({ ...prev, dataset: v as Dataset }))
+                }
+              >
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent>
                   {DATASETS.map((d) => (
@@ -417,9 +568,14 @@ export default function ScreenerPage() {
               </Select>
             </div>
             {dataset === 'Sector' && (
-              <div>
+              <div className="min-w-0">
                 <Label className="mb-1.5 block text-xs">Sector</Label>
-                <Select value={selectedSector} onValueChange={setSelectedSector}>
+                <Select
+                  value={selectedSector}
+                  onValueChange={(v) =>
+                    updateFilterState((prev) => ({ ...prev, selectedSector: v }))
+                  }
+                >
                   <SelectTrigger><SelectValue placeholder="Select sector" /></SelectTrigger>
                   <SelectContent>
                     {sectors.map((s) => (
@@ -429,16 +585,20 @@ export default function ScreenerPage() {
                 </Select>
               </div>
             )}
-            <div>
+            <div className="min-w-0">
               <Label className="mb-1.5 block text-xs">Require Flags</Label>
               <div className="flex flex-wrap gap-1">
                 {FLAG_NAMES.map((f) => (
                   <button
                     key={f}
+                    type="button"
                     onClick={() =>
-                      setRequireFlags((prev) =>
-                        prev.includes(f) ? prev.filter((x) => x !== f) : [...prev, f]
-                      )
+                      updateFilterState((prev) => ({
+                        ...prev,
+                        requireFlags: prev.requireFlags.includes(f)
+                          ? prev.requireFlags.filter((x) => x !== f)
+                          : [...prev.requireFlags, f],
+                      }))
                     }
                     className={`rounded-full border px-2 py-0.5 text-[10px] transition-colors ${
                       requireFlags.includes(f)
@@ -453,39 +613,47 @@ export default function ScreenerPage() {
               {requireFlags.length > 0 && (
                 <div className="mt-1.5 flex items-center gap-2">
                   <button
+                    type="button"
                     className={`text-[10px] ${flagMatch === 'Any' ? 'text-primary' : 'text-muted-foreground'}`}
-                    onClick={() => setFlagMatch('Any')}
+                    onClick={() => updateFilterState((prev) => ({ ...prev, flagMatch: 'Any' }))}
                   >
                     Match Any
                   </button>
                   <span className="text-[10px] text-muted-foreground">/</span>
                   <button
+                    type="button"
                     className={`text-[10px] ${flagMatch === 'All' ? 'text-primary' : 'text-muted-foreground'}`}
-                    onClick={() => setFlagMatch('All')}
+                    onClick={() => updateFilterState((prev) => ({ ...prev, flagMatch: 'All' }))}
                   >
                     Match All
                   </button>
                 </div>
               )}
             </div>
-            <div className="sm:col-span-2">
+            <div className="min-w-0 sm:col-span-2">
               <Label className="mb-1.5 block text-xs">Minimum Scores (0–100)</Label>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                 {SCORES.map(({ key, label }) => (
-                  <label key={key} className="text-[10px] text-muted-foreground">
+                  <label key={key} className="min-w-0 text-[10px] text-muted-foreground">
                     {label}
                     <Input
                       type="number"
                       min={0}
                       max={100}
                       placeholder="Any"
-                      className="mt-0.5 h-8 text-xs text-foreground"
+                      className="mt-0.5 h-8 min-w-0 text-xs text-foreground"
                       value={minScores[key] ?? ''}
                       onChange={(e) => {
                         const { value } = e.target;
-                        setMinScores((prev) => ({
+                        const parsed = value === '' ? undefined : Number(value);
+                        const nextVal =
+                          parsed !== undefined && Number.isFinite(parsed) ? parsed : undefined;
+                        updateFilterState((prev) => ({
                           ...prev,
-                          [key]: value === '' ? undefined : Number(value),
+                          minScores: {
+                            ...prev.minScores,
+                            [key]: nextVal,
+                          },
                         }));
                       }}
                     />
@@ -497,11 +665,71 @@ export default function ScreenerPage() {
               <Checkbox
                 id="excludeNeg"
                 checked={excludeNegative}
-                onCheckedChange={(v) => setExcludeNegative(!!v)}
+                onCheckedChange={(v) =>
+                  updateFilterState((prev) => ({ ...prev, excludeNegative: !!v }))
+                }
               />
               <Label htmlFor="excludeNeg" className="text-xs">
                 Exclude negative flags
               </Label>
+            </div>
+
+            <div className="min-w-0 border-t border-border/30 pt-4 sm:col-span-2 lg:col-span-4">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Label className="text-xs font-medium">Metric filters</Label>
+                  {activeMetricFilterCount > 0 && (
+                    <Badge variant="secondary" className="h-4 px-1.5 text-[10px] tabular-nums">
+                      {activeMetricFilterCount} active
+                    </Badge>
+                  )}
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
+                  onClick={clearMetricFilters}
+                  disabled={activeMetricFilterCount === 0}
+                >
+                  Clear metric filters
+                </Button>
+              </div>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+                {METRIC_FILTERS.map((def) => {
+                  const range = metricFilters[def.key];
+                  return (
+                    <div key={def.key} className="min-w-0 space-y-1">
+                      <span
+                        className="block truncate text-[10px] font-medium text-muted-foreground"
+                        title={def.title ?? def.label}
+                      >
+                        {def.label}
+                      </span>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <Input
+                          type="number"
+                          step="any"
+                          placeholder="Min"
+                          aria-label={`${def.label} Min`}
+                          className="h-8 min-w-0 px-2 text-xs text-foreground tabular-nums"
+                          value={range?.min ?? ''}
+                          onChange={(e) => updateMetricFilter(def.key, 'min', e.target.value)}
+                        />
+                        <Input
+                          type="number"
+                          step="any"
+                          placeholder="Max"
+                          aria-label={`${def.label} Max`}
+                          className="h-8 min-w-0 px-2 text-xs text-foreground tabular-nums"
+                          value={range?.max ?? ''}
+                          onChange={(e) => updateMetricFilter(def.key, 'max', e.target.value)}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           </CardContent>
         </Card>
@@ -523,19 +751,128 @@ export default function ScreenerPage() {
         </Card>
       )}
 
-      <div className="flex items-center gap-2">
-        <Input
-          placeholder="Search ticker or company..."
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          className="max-w-xs"
-        />
-        {search && (
-          <Button variant="ghost" size="icon" onClick={() => setSearch('')}>
-            <X className="h-4 w-4" />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2 sm:flex-initial">
+          <Input
+            placeholder="Search ticker or company..."
+            value={search}
+            onChange={(e) =>
+              updateFilterState((prev) => ({ ...prev, search: e.target.value }))
+            }
+            className="w-full min-w-0 sm:w-64"
+          />
+          {search && (
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => updateFilterState((prev) => ({ ...prev, search: '' }))}
+              aria-label="Clear search"
+            >
+              <X className="h-4 w-4" />
+            </Button>
+          )}
+        </div>
+
+        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+          <div className="min-w-0 flex-1 sm:w-48 sm:flex-initial">
+            <Select
+              value={selectedSavedScreen ? selectedSavedScreen.name : ''}
+              onValueChange={handleApplySavedScreen}
+              disabled={savedScreens.length === 0}
+            >
+              <SelectTrigger className="h-9 text-xs" aria-label="Saved screens">
+                <SelectValue
+                  placeholder={
+                    savedScreens.length > 0 ? 'Saved screens…' : 'No saved screens'
+                  }
+                />
+              </SelectTrigger>
+              <SelectContent>
+                {savedScreens.map((s) => (
+                  <SelectItem key={s.name} value={s.name}>
+                    {s.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <Button variant="outline" size="sm" onClick={openSaveDialog}>
+            <Save className="mr-1 h-3 w-3" />
+            Save screen
           </Button>
-        )}
+          {selectedSavedScreen && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="text-muted-foreground hover:text-destructive"
+              onClick={handleDeleteSavedScreen}
+              aria-label={`Delete saved screen ${selectedSavedScreen.name}`}
+            >
+              <Trash2 className="mr-1 h-3 w-3" />
+              Delete
+            </Button>
+          )}
+        </div>
       </div>
+
+      <Dialog open={saveDialogOpen} onOpenChange={setSaveDialogOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Save screen</DialogTitle>
+            <DialogDescription>
+              Save the current preset, dataset, flags, minimum scores, search, and metric
+              filters in this browser.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleSaveScreen} className="space-y-4">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <Label htmlFor="saved-screen-name" className="text-xs">
+                  Screen name
+                </Label>
+                <span className="text-[10px] tabular-nums text-muted-foreground">
+                  {screenNameDraft.trim().length}/{MAX_SAVED_NAME_LENGTH}
+                </span>
+              </div>
+              <Input
+                id="saved-screen-name"
+                value={screenNameDraft}
+                onChange={(e) => {
+                  setScreenNameDraft(e.target.value);
+                  if (saveError) setSaveError(null);
+                }}
+                maxLength={MAX_SAVED_NAME_LENGTH + 10}
+                placeholder="e.g. Quality GARP Large Cap"
+                autoFocus
+              />
+              {saveError && <p className="text-xs text-destructive">{saveError}</p>}
+              {!saveError &&
+                screenNameDraft.trim().length > 0 &&
+                savedScreens.some((s) => s.name === screenNameDraft.trim()) && (
+                  <p className="text-xs text-amber-400">
+                    A screen with this name already exists and will be overwritten.
+                  </p>
+                )}
+            </div>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setSaveDialogOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" size="sm">
+                <Save className="mr-1 h-3 w-3" />
+                {savedScreens.some((s) => s.name === screenNameDraft.trim())
+                  ? 'Overwrite'
+                  : 'Save'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       {error ? (
         <div

@@ -405,18 +405,85 @@ export interface StoredScoreSnapshot {
   health: number | null;
 }
 
+export type ScreenerDataset =
+  | 'All'
+  | 'Large Cap'
+  | 'Mid Cap'
+  | 'Small Cap'
+  | 'Value'
+  | 'Growth'
+  | 'Sector';
+
+export type ScoreKey = 'composite' | FactorKey;
+
+export type MinScores = Partial<Record<ScoreKey, number>>;
+
+export type MetricFilterKey =
+  | 'P/E'
+  | 'Forward P/E'
+  | 'PEG'
+  | 'P/B'
+  | 'ROE'
+  | 'Gross Margin'
+  | 'Net Profit Margin'
+  | 'Revenue Growth'
+  | 'Earnings Growth'
+  | 'D/E'
+  | 'FCF % EV TTM'
+  | 'Dividend Yield'
+  | 'Beta'
+  | 'RSI'
+  | 'Market Cap';
+
+export interface MetricRange {
+  min?: number;
+  max?: number;
+}
+
+export type MetricFilters = Partial<Record<MetricFilterKey, MetricRange>>;
+
+export interface ScreenerFilterState {
+  preset: string;
+  dataset: ScreenerDataset;
+  selectedSector: string;
+  search: string;
+  excludeNegative: boolean;
+  requireFlags: string[];
+  flagMatch: 'Any' | 'All';
+  minScores: MinScores;
+  metricFilters: MetricFilters;
+}
+
+export interface SavedScreen {
+  name: string;
+  state: ScreenerFilterState;
+  updated_at: string;
+}
+
+export interface SavedBuilderStrategy {
+  name: string;
+  config: ProcessorConfig;
+  updated_at: string;
+}
+
 export interface LocalStoreData {
   version: 1;
   watchlist: string[];
   notes: Record<string, ThesisNote>;
   snapshots: Record<string, Record<string, StoredScoreSnapshot>>;
   migratedLegacyWatchlist?: boolean;
+  savedScreens?: SavedScreen[];
+  screenerState?: ScreenerFilterState;
+  savedStrategies?: SavedBuilderStrategy[];
+  migratedLegacyConfigs?: boolean;
 }
 
 export interface ImportSummary {
   watchlistCount: number;
   notesCount: number;
   snapshotDays: number;
+  savedScreensCount?: number;
+  savedStrategiesCount?: number;
 }
 
 export interface ScoreSnapshot {

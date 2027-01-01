@@ -61,6 +61,7 @@ const FACTOR_ICONS: Record<FactorKey, React.ElementType> = {
 
 interface MetricDef {
   label: string;
+  title?: string;
   format: (metrics: StockMetrics) => string;
   /** Numerical extractor so we can highlight best/worst across the comparison. */
   value?: (metrics: StockMetrics) => number | null;
@@ -93,7 +94,8 @@ const metricDefs: MetricDef[] = [
     direction: -1,
   },
   {
-    label: 'Revenue Growth',
+    label: 'Revenue Growth (Q YoY)',
+    title: 'Latest quarter vs. same quarter last year',
     format: (m) => formatPercent(m['Revenue Growth']),
     value: (m) => m['Revenue Growth'],
     direction: 1,
@@ -568,7 +570,20 @@ export default function ComparePage() {
                   }
                   return (
                     <tr key={def.label} className="border-b border-border/20">
-                      <td className="px-4 py-2 text-xs text-muted-foreground">{def.label}</td>
+                      <td
+                        className="px-4 py-2 text-xs text-muted-foreground"
+                        title={def.title}
+                      >
+                        <span
+                          className={
+                            def.title
+                              ? 'cursor-help underline decoration-dotted underline-offset-2'
+                              : undefined
+                          }
+                        >
+                          {def.label}
+                        </span>
+                      </td>
                       {symbols.map((sym) => {
                         const d = dataMap[sym];
                         const formatted = d?.processed ? def.format(d.processed.metrics) : EMPTY;

@@ -1,25 +1,34 @@
 import { describe, expect, it } from 'vitest';
 import {
+  LEGACY_CONFIGS_KEY,
   LEGACY_WATCHLIST_KEY,
+  MAX_SAVED_NAME_LENGTH,
   MAX_SNAPSHOT_DAYS,
   STORAGE_KEY,
   STORAGE_VERSION,
   addWatchlistTicker,
+  deleteBuilderStrategy,
+  deleteNamedScreen,
   deleteThesisNote,
   exportStoreToJson,
   importStoreData,
+  migrateLegacyBuilderConfigs,
   migrateLegacyWatchlist,
   readStore,
   recordDailySnapshot,
   removeWatchlistTicker,
   sanitizeStore,
+  saveBuilderStrategy,
+  saveNamedScreen,
+  saveScreenerState,
   storedSnapshotsToList,
   toggleWatchlistTicker,
   upsertThesisNote,
   validateImportJson,
   type StorageLike,
 } from '@/lib/local-store';
-import type { ScoreSnapshot } from '@/types';
+import { DEFAULT_LOGIC, DEFAULT_METRICS, DEFAULT_WEIGHTS } from '@/lib/processor';
+import type { ScoreSnapshot, ScreenerFilterState } from '@/types';
 
 function createMemoryStorage(initial: Record<string, string> = {}): StorageLike & {
   dump: () => Record<string, string>;
@@ -422,5 +431,251 @@ describe('JSON export and import validation', () => {
     if (!res.ok) {
       expect(res.error.length).toBeGreaterThan(0);
     }
+  });
+});
+
+describe('saved screens, screenerState, and builder strategies', () => {
+  const sampleScreenState: ScreenerFilterState = {
+    preset: 'Value',
+    dataset: 'Large Cap',
+    selectedSector: '',
+    search: 'tech',
+    excludeNegative: true,
+    requireFlags: ['Undervalued', 'Quality Moat'],
+    flagMatch: 'All',
+    minScores: { composite: 65, quality: 70 },
+    metricFilters: {
+      'P/E': { min: 5, max: 20 },
+      ROE: { min: 15 },
+      'Market Cap': { min: 10 },
+    },
+  };
+
+  it('sanitizes savedScreens, screenerState, and savedStrategies while dropping malformed values', () => {
+    const cleaned = sanitizeStore({
+      version: 1,
+      watchlist: ['AAPL'],
+      notes: {},
+      snapshots: {},
+      screenerState: {
+        preset: 'BogusPreset',
+        dataset: 'NotADataset',
+        selectedSector: '  Technology  ',
+        search: 'apple',
+        excludeNegative: 'yes',
+        requireFlags: ['Undervalued', 'FakeFlag', 'Undervalued'],
+        flagMatch: 'All',
+        minScores: { composite: 70, value: Number.NaN, bogus: 50 },
+        metricFilters: {
+          'P/E': { min: 5, max: 'bad' },
+          ROE: { min: Number.NaN, max: Number.POSITIVE_INFINITY },
+          NotAMetric: { min: 1 },
+          'Market Cap': { min: 10, max: 500 },
+        },
+      },
+      savedScreens: [
+        { name: '   ', state: sampleScreenState },
+        { name: 'Broken state', state: { unrelated: 1 } },
+        {
+          name: '  Quality Value  ',
+          state: sampleScreenState,
+          updated_at: '2026-12-20T00:00:00.000Z',
+        },
+        'not-an-object',
+      ],
+      savedStrategies: [
+        { name: '', config: { weights: {}, metrics: [], logic: {} } },
+        { name: 'Bad shape', config: { weights: 'nope' } },
+        {
+          name: 'My Strat',
+          config: {
+            weights: { 'P/E': 0.25, Bogus: 0.5, ROE: -1 },
+            metrics: ['P/E', 'ROE', 'NotAMetric'],
+            logic: { Undervalued: { enabled: false, boost: 12 } },
+          },
+          updated_at: '2026-12-25T00:00:00.000Z',
+        },
+      ],
+    });
+
+    expect(cleaned.screenerState).toEqual({
+      preset: 'Overall',
+      dataset: 'All',
+      selectedSector: 'Technology',
+      search: 'apple',
+      excludeNegative: false,
+      requireFlags: ['Undervalued'],
+      flagMatch: 'All',
+      minScores: { composite: 70 },
+      metricFilters: {
+        'P/E': { min: 5 },
+        'Market Cap': { min: 10, max: 500 },
+      },
+    });
+
+    expect(cleaned.savedScreens).toHaveLength(1);
+    expect(cleaned.savedScreens?.[0]).toEqual({
+      name: 'Quality Value',
+      state: sampleScreenState,
+      updated_at: '2026-12-20T00:00:00.000Z',
+    });
+
+    expect(cleaned.savedStrategies).toHaveLength(1);
+    expect(cleaned.savedStrategies?.[0]?.name).toBe('My Strat');
+    expect(cleaned.savedStrategies?.[0]?.config.metrics).toEqual(['P/E', 'ROE']);
+    expect(cleaned.savedStrategies?.[0]?.config.weights).toEqual({ 'P/E': 0.25 });
+    expect(cleaned.savedStrategies?.[0]?.config.logic.Undervalued).toEqual({
+      enabled: false,
+      boost: 12,
+    });
+  });
+
+  it('drops completely malformed screenerState / savedScreens / savedStrategies safely', () => {
+    const cleaned = sanitizeStore({
+      version: 1,
+      watchlist: [],
+      notes: {},
+      snapshots: {},
+      screenerState: { foo: 'bar' },
+      savedScreens: 'not-an-array',
+      savedStrategies: 42,
+    });
+    expect(cleaned.screenerState).toBeUndefined();
+    expect(cleaned.savedScreens).toBeUndefined();
+    expect(cleaned.savedStrategies).toBeUndefined();
+  });
+
+  it('saves, overwrites, deletes named screens and persists screenerState', () => {
+    const storage = createMemoryStorage();
+
+    // Name validation
+    expect(saveNamedScreen('   ', sampleScreenState, storage).ok).toBe(false);
+    expect(
+      saveNamedScreen('x'.repeat(MAX_SAVED_NAME_LENGTH + 1), sampleScreenState, storage).ok
+    ).toBe(false);
+
+    // Save
+    const saved = saveNamedScreen(
+      '  GARP Picks  ',
+      sampleScreenState,
+      storage,
+      '2026-12-20T00:00:00.000Z'
+    );
+    expect(saved.ok).toBe(true);
+    expect(readStore(storage).savedScreens).toHaveLength(1);
+    expect(readStore(storage).savedScreens?.[0]?.name).toBe('GARP Picks');
+
+    // Overwrite by same trimmed name
+    const updatedState: ScreenerFilterState = { ...sampleScreenState, preset: 'Growth' };
+    const overwritten = saveNamedScreen(
+      'GARP Picks',
+      updatedState,
+      storage,
+      '2026-12-21T00:00:00.000Z'
+    );
+    expect(overwritten.ok).toBe(true);
+    expect(readStore(storage).savedScreens).toHaveLength(1);
+    expect(readStore(storage).savedScreens?.[0]?.state.preset).toBe('Growth');
+
+    // Persist last-used screenerState
+    saveScreenerState(updatedState, storage);
+    expect(readStore(storage).screenerState).toEqual(updatedState);
+
+    // Delete
+    deleteNamedScreen('GARP Picks', storage);
+    expect(readStore(storage).savedScreens).toBeUndefined();
+  });
+
+  it('migrates legacy quanticscreen_configs once and does not resurrect deleted strategies', () => {
+    const legacyConfig = {
+      weights: { ...DEFAULT_WEIGHTS, 'P/E': 0.3 },
+      metrics: [...DEFAULT_METRICS],
+      logic: DEFAULT_LOGIC,
+    };
+    const storage = createMemoryStorage({
+      [LEGACY_CONFIGS_KEY]: JSON.stringify({
+        'Old Value': legacyConfig,
+        Broken: { weights: 'not-an-object' },
+      }),
+    });
+
+    const migrated = migrateLegacyBuilderConfigs(storage);
+    expect(migrated.migratedLegacyConfigs).toBe(true);
+    expect(migrated.savedStrategies?.map((s) => s.name)).toEqual(['Old Value']);
+    expect(migrated.savedStrategies?.[0]?.config.weights['P/E']).toBe(0.3);
+
+    // Save a new one and delete the migrated one
+    const added = saveBuilderStrategy('New Strat', legacyConfig, storage, '2026-12-22T00:00:00.000Z');
+    expect(added.ok).toBe(true);
+    deleteBuilderStrategy('Old Value', storage);
+    expect(readStore(storage).savedStrategies?.map((s) => s.name)).toEqual(['New Strat']);
+
+    // Re-running migration must NOT resurrect the deleted legacy strategy
+    const afterReload = migrateLegacyBuilderConfigs(storage);
+    expect(afterReload.savedStrategies?.map((s) => s.name)).toEqual(['New Strat']);
+  });
+
+  it('round-trips savedScreens, screenerState, and savedStrategies through JSON export/import', () => {
+    const source = createMemoryStorage();
+    saveScreenerState(sampleScreenState, source);
+    saveNamedScreen('Deep Value', sampleScreenState, source, '2026-12-20T00:00:00.000Z');
+    saveBuilderStrategy(
+      'Custom Alpha',
+      { weights: DEFAULT_WEIGHTS, metrics: DEFAULT_METRICS, logic: DEFAULT_LOGIC },
+      source,
+      '2026-12-20T00:00:00.000Z'
+    );
+
+    const exported = exportStoreToJson(readStore(source), '2026-12-30T10:00:00.000Z');
+    const validated = validateImportJson(exported);
+    expect(validated.ok).toBe(true);
+    if (!validated.ok) return;
+
+    expect(validated.value.data.screenerState).toEqual(sampleScreenState);
+    expect(validated.value.data.savedScreens).toHaveLength(1);
+    expect(validated.value.data.savedStrategies).toHaveLength(1);
+
+    // Import into a target with an older screen of the same name + a distinct screen
+    const target = createMemoryStorage();
+    saveNamedScreen(
+      'Deep Value',
+      { ...sampleScreenState, preset: 'Overall' },
+      target,
+      '2026-12-10T00:00:00.000Z'
+    );
+    saveNamedScreen(
+      'Keep Me',
+      { ...sampleScreenState, preset: 'Momentum' },
+      target,
+      '2026-12-15T00:00:00.000Z'
+    );
+
+    const merged = importStoreData(validated.value.data, 'merge', target);
+    expect(merged.savedScreens?.map((s) => s.name).sort()).toEqual(['Deep Value', 'Keep Me']);
+    expect(merged.savedScreens?.find((s) => s.name === 'Deep Value')?.state.preset).toBe('Value');
+    expect(merged.savedStrategies?.map((s) => s.name)).toEqual(['Custom Alpha']);
+    expect(merged.screenerState).toEqual(sampleScreenState);
+
+    const replaced = importStoreData(validated.value.data, 'replace', target);
+    expect(replaced.savedScreens?.map((s) => s.name)).toEqual(['Deep Value']);
+    expect(replaced.savedStrategies?.map((s) => s.name)).toEqual(['Custom Alpha']);
+  });
+
+  it('drops malformed savedScreens/screenerState safely on JSON import', () => {
+    const raw = JSON.stringify({
+      version: 1,
+      watchlist: ['AAPL'],
+      notes: {},
+      snapshots: {},
+      savedScreens: [{ name: 'Bad', state: 'nope' }, { name: 'Valid', state: sampleScreenState }],
+      screenerState: 'not-an-object',
+      savedStrategies: [{ name: 'Bad', config: null }],
+    });
+    const validated = validateImportJson(raw);
+    expect(validated.ok).toBe(true);
+    if (!validated.ok) return;
+    expect(validated.value.data.savedScreens?.map((s) => s.name)).toEqual(['Valid']);
+    expect(validated.value.data.screenerState).toBeUndefined();
+    expect(validated.value.data.savedStrategies).toBeUndefined();
   });
 });

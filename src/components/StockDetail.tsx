@@ -157,10 +157,19 @@ function StatCard({ label, value, sub }: { label: string; value: string; sub?: s
   );
 }
 
-function MetricRow({ label, value }: { label: string; value: string }) {
+function MetricRow({ label, value, title }: { label: string; value: string; title?: string }) {
   return (
-    <div className="flex items-center justify-between py-2 border-b border-border/20 last:border-0">
-      <span className="text-xs text-muted-foreground">{label}</span>
+    <div
+      className="flex items-center justify-between py-2 border-b border-border/20 last:border-0"
+      title={title}
+    >
+      <span
+        className={`text-xs text-muted-foreground ${
+          title ? 'cursor-help underline decoration-dotted underline-offset-2' : ''
+        }`}
+      >
+        {label}
+      </span>
       <span className="text-xs font-medium tabular-nums">{value}</span>
     </div>
   );
@@ -575,7 +584,11 @@ export default function StockDetail({ symbol, onBack }: StockDetailProps) {
                 <Card className="border-border/30 bg-card/30">
                   <CardHeader className="pb-2"><CardTitle className="text-sm">Growth Rates</CardTitle></CardHeader>
                   <CardContent>
-                    <MetricRow label="Revenue Growth" value={formatPercent(m['Revenue Growth'])} />
+                    <MetricRow
+                      label="Revenue Growth (Q YoY)"
+                      value={formatPercent(m['Revenue Growth'])}
+                      title="Latest quarter vs. same quarter last year"
+                    />
                     <MetricRow label="Earnings Growth" value={formatPercent(m['Earnings Growth'])} />
                     <MetricRow label="PEG Ratio" value={formatNumber(m.PEG)} />
                     <MetricRow label="Forward P/E" value={formatNumber(m['Forward P/E'])} />

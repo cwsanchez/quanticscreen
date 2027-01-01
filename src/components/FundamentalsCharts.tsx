@@ -235,10 +235,25 @@ function CustomTooltip({
   );
 }
 
-function MiniDerivedStat({ label, value }: { label: string; value: string }) {
+function MiniDerivedStat({
+  label,
+  value,
+  title,
+}: {
+  label: string;
+  value: string;
+  title?: string;
+}) {
   return (
-    <div className="rounded-md border border-border/30 bg-background/40 px-2.5 py-2 text-center">
-      <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
+    <div
+      className="rounded-md border border-border/30 bg-background/40 px-2.5 py-2 text-center"
+      title={title}
+    >
+      <p
+        className={`text-[10px] uppercase tracking-wider text-muted-foreground ${
+          title ? 'cursor-help underline decoration-dotted underline-offset-2' : ''
+        }`}
+      >
         {label}
       </p>
       <p className="mt-0.5 text-xs font-semibold tabular-nums text-foreground">
@@ -380,28 +395,34 @@ export function FundamentalsCharts({
         </p>
       </CardHeader>
       <CardContent className="space-y-4">
-        {/* Derived TTM Ratios */}
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-          <MiniDerivedStat
-            label="Rev Growth (YoY)"
-            value={formatPercent(ttm.revenueGrowthYoY.value, 1)}
-          />
-          <MiniDerivedStat
-            label="Net Margin (TTM)"
-            value={formatPercent(ttm.netMargin.value, 1)}
-          />
-          <MiniDerivedStat
-            label="FCF Margin (TTM)"
-            value={formatPercent(ttm.fcfMargin.value, 1)}
-          />
-          <MiniDerivedStat
-            label="ROE (TTM)"
-            value={formatPercent(ttm.roe.value, 1)}
-          />
-          <MiniDerivedStat
-            label="Debt / Equity"
-            value={formatNumber(ttm.debtToEquity.value, 2)}
-          />
+        {/* Derived TTM Ratios & Quarterly Growth */}
+        <div className="space-y-1.5">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+            <MiniDerivedStat
+              label="Rev Growth (Q YoY)"
+              value={formatPercent(ttm.revenueGrowthYoY.value, 1)}
+              title="Latest quarter vs. same quarter last year"
+            />
+            <MiniDerivedStat
+              label="Net Margin (TTM)"
+              value={formatPercent(ttm.netMargin.value, 1)}
+            />
+            <MiniDerivedStat
+              label="FCF Margin (TTM)"
+              value={formatPercent(ttm.fcfMargin.value, 1)}
+            />
+            <MiniDerivedStat
+              label="ROE (TTM)"
+              value={formatPercent(ttm.roe.value, 1)}
+            />
+            <MiniDerivedStat
+              label="Debt / Equity"
+              value={formatNumber(ttm.debtToEquity.value, 2)}
+            />
+          </div>
+          <p className="text-[10px] text-muted-foreground">
+            Rev Growth (Q YoY) compares the latest quarter vs. same quarter last year.
+          </p>
         </div>
 
         {/* 2x2 Responsive Charts Grid */}

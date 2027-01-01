@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect, useMemo } from 'react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -19,7 +19,21 @@ import {
   NEGATIVE_FLAGS,
 } from '@/lib/processor';
 import { EMPTY } from '@/lib/format';
-import type { ScoringWeights, LogicConfig, ProcessedResult, ProcessorConfig } from '@/types';
+import {
+  MAX_SAVED_NAME_LENGTH,
+  deleteBuilderStrategy,
+  migrateLegacyBuilderConfigs,
+  sanitizeProcessorConfig,
+  saveBuilderStrategy,
+} from '@/lib/local-store';
+import { useLocalStore } from '@/lib/useLocalStore';
+import type {
+  ScoringWeights,
+  LogicConfig,
+  ProcessedResult,
+  ProcessorConfig,
+  SavedBuilderStrategy,
+} from '@/types';
 import {
   Save,
   Play,
@@ -27,6 +41,7 @@ import {
   Upload,
   RotateCcw,
   Loader2,
+  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -38,7 +53,18 @@ const ALL_METRICS = [
   'RSI', 'Revenue Growth', 'Earnings Growth', 'Forward P/E',
 ];
 
+function metricDisplayLabel(metric: string): string {
+  return metric === 'Revenue Growth' ? 'Revenue Growth (Q YoY)' : metric;
+}
+
+function metricDisplayTitle(metric: string): string | undefined {
+  return metric === 'Revenue Growth'
+    ? 'Latest quarter vs. same quarter last year'
+    : undefined;
+}
+
 export default function BuilderPage() {
+  const store = useLocalStore();
   const [configName, setConfigName] = useState('MyConfig');
   const [selectedMetrics, setSelectedMetrics] = useState<string[]>([...DEFAULT_METRICS]);
   const [weights, setWeights] = useState<ScoringWeights>({ ...DEFAULT_WEIGHTS });
@@ -47,6 +73,13 @@ export default function BuilderPage() {
   );
   const [previewResults, setPreviewResults] = useState<ProcessedResult[]>([]);
   const [isPreviewLoading, setIsPreviewLoading] = useState(false);
+
+  // One-time migration of strategies previously saved under legacy `quanticscreen_configs`.
+  useEffect(() => {
+    migrateLegacyBuilderConfigs();
+  }, []);
+
+  const savedStrategies = useMemo(() => store?.savedStrategies ?? [], [store]);
 
   const totalWeight = selectedMetrics.reduce((sum, m) => sum + (weights[m] ?? 0), 0);
 
@@ -129,14 +162,20 @@ export default function BuilderPage() {
 
   const importConfig = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     const reader = new FileReader();
     reader.onload = (ev) => {
       try {
-        const config = JSON.parse(ev.target?.result as string) as ProcessorConfig;
-        if (config.weights) setWeights(config.weights);
-        if (config.metrics) setSelectedMetrics(config.metrics);
-        if (config.logic) setLogic(config.logic);
+        const parsed = JSON.parse(ev.target?.result as string);
+        const validated = sanitizeProcessorConfig(parsed);
+        if (!validated) {
+          toast.error('Invalid config file');
+          return;
+        }
+        setWeights({ ...validated.weights });
+        setSelectedMetrics([...validated.metrics]);
+        setLogic(JSON.parse(JSON.stringify(validated.logic)));
         toast.success('Config imported');
       } catch {
         toast.error('Invalid config file');
@@ -147,10 +186,31 @@ export default function BuilderPage() {
 
   const saveToLocal = () => {
     const config: ProcessorConfig = { weights, metrics: selectedMetrics, logic };
-    const saved = JSON.parse(localStorage.getItem('quanticscreen_configs') ?? '{}');
-    saved[configName] = config;
-    localStorage.setItem('quanticscreen_configs', JSON.stringify(saved));
-    toast.success(`Saved "${configName}" locally`);
+    const result = saveBuilderStrategy(configName, config);
+    if (!result.ok) {
+      toast.error(result.error);
+      return;
+    }
+    setConfigName(result.value.name);
+    toast.success(`Saved "${result.value.name}" locally`);
+  };
+
+  const loadSavedStrategy = (strategy: SavedBuilderStrategy) => {
+    const validated = sanitizeProcessorConfig(strategy.config);
+    if (!validated) {
+      toast.error(`Saved strategy "${strategy.name}" has invalid data and could not be loaded.`);
+      return;
+    }
+    setWeights({ ...validated.weights });
+    setSelectedMetrics([...validated.metrics]);
+    setLogic(JSON.parse(JSON.stringify(validated.logic)));
+    setConfigName(strategy.name);
+    toast.success(`Loaded "${strategy.name}"`);
+  };
+
+  const handleDeleteStrategy = (name: string) => {
+    deleteBuilderStrategy(name);
+    toast.success(`Deleted "${name}"`);
   };
 
   return (
@@ -187,13 +247,46 @@ export default function BuilderPage() {
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2">
-        <Label className="text-xs text-muted-foreground">Load preset:</Label>
-        {Object.keys(PRESETS).map((p) => (
-          <Button key={p} variant="outline" size="sm" className="text-xs" onClick={() => loadPreset(p)}>
-            {p}
-          </Button>
-        ))}
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Label className="text-xs text-muted-foreground">Load preset:</Label>
+          {Object.keys(PRESETS).map((p) => (
+            <Button key={p} variant="outline" size="sm" className="text-xs" onClick={() => loadPreset(p)}>
+              {p}
+            </Button>
+          ))}
+        </div>
+
+        {savedStrategies.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Label className="text-xs text-muted-foreground">Saved:</Label>
+            {savedStrategies.map((strategy) => (
+              <div
+                key={strategy.name}
+                className="inline-flex items-center rounded-md border border-border bg-background shadow-sm"
+              >
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-8 rounded-r-none px-2.5 text-xs"
+                  onClick={() => loadSavedStrategy(strategy)}
+                >
+                  {strategy.name}
+                </Button>
+                <button
+                  type="button"
+                  onClick={() => handleDeleteStrategy(strategy.name)}
+                  aria-label={`Delete saved strategy ${strategy.name}`}
+                  title={`Delete "${strategy.name}"`}
+                  className="flex h-8 items-center justify-center rounded-r-md border-l border-border px-1.5 text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="flex items-center gap-3">
@@ -201,6 +294,7 @@ export default function BuilderPage() {
         <Input
           value={configName}
           onChange={(e) => setConfigName(e.target.value)}
+          maxLength={MAX_SAVED_NAME_LENGTH}
           className="max-w-xs"
         />
       </div>
@@ -223,6 +317,8 @@ export default function BuilderPage() {
                 {ALL_METRICS.map((m) => (
                   <button
                     key={m}
+                    type="button"
+                    title={metricDisplayTitle(m)}
                     onClick={() => toggleMetric(m)}
                     className={`rounded-full border px-3 py-1 text-xs transition-colors ${
                       selectedMetrics.includes(m)
@@ -230,7 +326,7 @@ export default function BuilderPage() {
                         : 'border-border text-muted-foreground hover:border-primary/50'
                     }`}
                   >
-                    {m}
+                    {metricDisplayLabel(m)}
                   </button>
                 ))}
               </div>
@@ -251,7 +347,9 @@ export default function BuilderPage() {
             <CardContent className="space-y-4">
               {selectedMetrics.map((m) => (
                 <div key={m} className="grid grid-cols-[1fr,2fr,60px] items-center gap-3">
-                  <Label className="text-sm">{m}</Label>
+                  <Label className="text-sm" title={metricDisplayTitle(m)}>
+                    {metricDisplayLabel(m)}
+                  </Label>
                   <Slider
                     min={0}
                     max={0.3}

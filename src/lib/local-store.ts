@@ -1,3 +1,6 @@
+import { FACTOR_KEYS } from '@/lib/factors';
+import { DEFAULT_LOGIC, FLAG_NAMES, PRESETS } from '@/lib/processor';
+import { DATASETS, METRIC_FILTER_KEYS } from '@/lib/screener';
 import {
   CONVICTION_LEVELS,
   MAX_TAGS,
@@ -13,7 +16,18 @@ import type {
   ConvictionLevel,
   ImportSummary,
   LocalStoreData,
+  LogicConfig,
+  MetricFilterKey,
+  MetricFilters,
+  MinScores,
+  ProcessorConfig,
+  SavedBuilderStrategy,
+  SavedScreen,
+  ScoreKey,
   ScoreSnapshot,
+  ScoringWeights,
+  ScreenerDataset,
+  ScreenerFilterState,
   StoredScoreSnapshot,
   ThesisNote,
 } from '@/types';
@@ -21,8 +35,46 @@ import type {
 export const STORAGE_KEY = 'quanticscreen.v1';
 export const STORAGE_VERSION = 1 as const;
 export const LEGACY_WATCHLIST_KEY = 'qs_local_watchlist';
+export const LEGACY_CONFIGS_KEY = 'quanticscreen_configs';
 export const MAX_SNAPSHOT_DAYS = 60;
+export const MAX_SAVED_NAME_LENGTH = 40;
 export const STORE_CHANGE_EVENT = 'qs-store-change';
+
+const VALID_PRESETS = new Set<string>(Object.keys(PRESETS));
+const VALID_DATASETS = new Set<string>(DATASETS);
+const VALID_FLAGS = new Set<string>(FLAG_NAMES);
+const VALID_SCORE_KEYS = new Set<ScoreKey>(['composite', ...FACTOR_KEYS]);
+const VALID_METRIC_FILTER_KEYS = new Set<MetricFilterKey>(METRIC_FILTER_KEYS);
+const VALID_BUILDER_METRICS = new Set<string>([
+  'P/E',
+  'ROE',
+  'D/E',
+  'P/B',
+  'PEG',
+  'Gross Margin',
+  'Net Profit Margin',
+  'FCF % EV TTM',
+  'EBITDA % EV TTM',
+  'Beta',
+  'Dividend Yield',
+  'Average Volume',
+  'RSI',
+  'Revenue Growth',
+  'Earnings Growth',
+  'Forward P/E',
+]);
+
+const SCREENER_STATE_KEYS = [
+  'preset',
+  'dataset',
+  'selectedSector',
+  'search',
+  'excludeNegative',
+  'requireFlags',
+  'flagMatch',
+  'minScores',
+  'metricFilters',
+] as const;
 
 export interface StorageLike {
   getItem(key: string): string | null;
@@ -141,6 +193,211 @@ function sanitizeNote(tickerKey: string, raw: unknown): ThesisNote | null {
   };
 }
 
+export function validateSavedName(raw: unknown): ValidationResult<string> {
+  if (typeof raw !== 'string') {
+    return { ok: false, error: 'Name must be a string.' };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: false, error: 'Please enter a name.' };
+  }
+  if (trimmed.length > MAX_SAVED_NAME_LENGTH) {
+    return {
+      ok: false,
+      error: `Name must be at most ${MAX_SAVED_NAME_LENGTH} characters.`,
+    };
+  }
+  return { ok: true, value: trimmed };
+}
+
+function sanitizeSavedName(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim().slice(0, MAX_SAVED_NAME_LENGTH);
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+export function sanitizeScreenerFilterState(raw: unknown): ScreenerFilterState | null {
+  if (!isPlainObject(raw)) return null;
+  const hasKnownKey = SCREENER_STATE_KEYS.some((key) => key in raw);
+  if (!hasKnownKey) return null;
+
+  const preset =
+    typeof raw.preset === 'string' && VALID_PRESETS.has(raw.preset)
+      ? raw.preset
+      : 'Overall';
+
+  const dataset: ScreenerDataset =
+    typeof raw.dataset === 'string' && VALID_DATASETS.has(raw.dataset)
+      ? (raw.dataset as ScreenerDataset)
+      : 'All';
+
+  const selectedSector =
+    typeof raw.selectedSector === 'string' ? raw.selectedSector.trim().slice(0, 80) : '';
+
+  const search = typeof raw.search === 'string' ? raw.search.slice(0, 100) : '';
+
+  const excludeNegative = typeof raw.excludeNegative === 'boolean' ? raw.excludeNegative : false;
+
+  const requireFlags: string[] = [];
+  if (Array.isArray(raw.requireFlags)) {
+    const seen = new Set<string>();
+    for (const item of raw.requireFlags) {
+      if (typeof item === 'string' && VALID_FLAGS.has(item) && !seen.has(item)) {
+        seen.add(item);
+        requireFlags.push(item);
+      }
+    }
+  }
+
+  const flagMatch: 'Any' | 'All' = raw.flagMatch === 'All' ? 'All' : 'Any';
+
+  const minScores: MinScores = {};
+  if (isPlainObject(raw.minScores)) {
+    for (const [key, val] of Object.entries(raw.minScores)) {
+      if (!VALID_SCORE_KEYS.has(key as ScoreKey)) continue;
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        minScores[key as ScoreKey] = val;
+      }
+    }
+  }
+
+  const metricFilters: MetricFilters = {};
+  if (isPlainObject(raw.metricFilters)) {
+    for (const [key, rangeVal] of Object.entries(raw.metricFilters)) {
+      if (!VALID_METRIC_FILTER_KEYS.has(key as MetricFilterKey)) continue;
+      if (!isPlainObject(rangeVal)) continue;
+      const min =
+        typeof rangeVal.min === 'number' && Number.isFinite(rangeVal.min)
+          ? rangeVal.min
+          : undefined;
+      const max =
+        typeof rangeVal.max === 'number' && Number.isFinite(rangeVal.max)
+          ? rangeVal.max
+          : undefined;
+      if (min !== undefined || max !== undefined) {
+        metricFilters[key as MetricFilterKey] = {
+          ...(min !== undefined ? { min } : {}),
+          ...(max !== undefined ? { max } : {}),
+        };
+      }
+    }
+  }
+
+  return {
+    preset,
+    dataset,
+    selectedSector,
+    search,
+    excludeNegative,
+    requireFlags,
+    flagMatch,
+    minScores,
+    metricFilters,
+  };
+}
+
+function sanitizeSavedScreen(raw: unknown): SavedScreen | null {
+  if (!isPlainObject(raw)) return null;
+  const name = sanitizeSavedName(raw.name);
+  if (!name) return null;
+  const state = sanitizeScreenerFilterState(raw.state);
+  if (!state) return null;
+  const updated_at = isValidIsoTimestamp(raw.updated_at)
+    ? raw.updated_at
+    : new Date(0).toISOString();
+  return { name, state, updated_at };
+}
+
+function sanitizeSavedScreens(raw: unknown): SavedScreen[] {
+  if (!Array.isArray(raw)) return [];
+  const byName = new Map<string, SavedScreen>();
+  for (const item of raw) {
+    const screen = sanitizeSavedScreen(item);
+    if (!screen) continue;
+    const existing = byName.get(screen.name);
+    if (!existing || Date.parse(screen.updated_at) >= Date.parse(existing.updated_at)) {
+      byName.set(screen.name, screen);
+    }
+  }
+  return Array.from(byName.values());
+}
+
+/** Validates and sanitizes a custom builder ProcessorConfig; returns null if invalid. */
+export function sanitizeProcessorConfig(raw: unknown): ProcessorConfig | null {
+  if (!isPlainObject(raw)) return null;
+  if (!isPlainObject(raw.weights) || !Array.isArray(raw.metrics) || !isPlainObject(raw.logic)) {
+    return null;
+  }
+
+  const metrics: string[] = [];
+  const seenMetrics = new Set<string>();
+  for (const m of raw.metrics) {
+    if (typeof m === 'string' && VALID_BUILDER_METRICS.has(m) && !seenMetrics.has(m)) {
+      seenMetrics.add(m);
+      metrics.push(m);
+    }
+  }
+  // If metrics were supplied but none were valid recognized metrics, reject.
+  if (raw.metrics.length > 0 && metrics.length === 0) {
+    return null;
+  }
+
+  const weights: ScoringWeights = {};
+  for (const [k, v] of Object.entries(raw.weights)) {
+    if (!VALID_BUILDER_METRICS.has(k)) continue;
+    if (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 10) {
+      weights[k] = Math.round(v * 100) / 100;
+    }
+  }
+
+  const logic: LogicConfig = {};
+  for (const flag of FLAG_NAMES) {
+    const fallback = DEFAULT_LOGIC[flag] ?? { enabled: true, boost: 0 };
+    const entry = raw.logic[flag];
+    if (
+      isPlainObject(entry) &&
+      typeof entry.enabled === 'boolean' &&
+      typeof entry.boost === 'number' &&
+      Number.isFinite(entry.boost)
+    ) {
+      logic[flag] = {
+        enabled: entry.enabled,
+        boost: Math.max(-100, Math.min(100, Math.round(entry.boost))),
+      };
+    } else {
+      logic[flag] = { ...fallback };
+    }
+  }
+
+  return { weights, metrics, logic };
+}
+
+function sanitizeSavedStrategy(raw: unknown): SavedBuilderStrategy | null {
+  if (!isPlainObject(raw)) return null;
+  const name = sanitizeSavedName(raw.name);
+  if (!name) return null;
+  const config = sanitizeProcessorConfig(raw.config);
+  if (!config) return null;
+  const updated_at = isValidIsoTimestamp(raw.updated_at)
+    ? raw.updated_at
+    : new Date(0).toISOString();
+  return { name, config, updated_at };
+}
+
+function sanitizeSavedStrategies(raw: unknown): SavedBuilderStrategy[] {
+  if (!Array.isArray(raw)) return [];
+  const byName = new Map<string, SavedBuilderStrategy>();
+  for (const item of raw) {
+    const strat = sanitizeSavedStrategy(item);
+    if (!strat) continue;
+    const existing = byName.get(strat.name);
+    if (!existing || Date.parse(strat.updated_at) >= Date.parse(existing.updated_at)) {
+      byName.set(strat.name, strat);
+    }
+  }
+  return Array.from(byName.values());
+}
+
 /** Keeps at most `maxDays` most recent ISO date buckets. */
 export function pruneSnapshotDays(
   snapshots: Record<string, Record<string, StoredScoreSnapshot>>,
@@ -216,6 +473,25 @@ export function sanitizeStore(raw: unknown): LocalStoreData {
     result.migratedLegacyWatchlist = true;
   }
 
+  const savedScreens = sanitizeSavedScreens(raw.savedScreens);
+  if (savedScreens.length > 0) {
+    result.savedScreens = savedScreens;
+  }
+
+  const screenerState = sanitizeScreenerFilterState(raw.screenerState);
+  if (screenerState) {
+    result.screenerState = screenerState;
+  }
+
+  const savedStrategies = sanitizeSavedStrategies(raw.savedStrategies);
+  if (savedStrategies.length > 0) {
+    result.savedStrategies = savedStrategies;
+  }
+
+  if (raw.migratedLegacyConfigs === true) {
+    result.migratedLegacyConfigs = true;
+  }
+
   return result;
 }
 
@@ -260,6 +536,14 @@ export function writeStore(
     notes: data.notes,
     snapshots: pruneSnapshotDays(data.snapshots, MAX_SNAPSHOT_DAYS),
     ...(data.migratedLegacyWatchlist ? { migratedLegacyWatchlist: true } : {}),
+    ...(data.savedScreens && data.savedScreens.length > 0
+      ? { savedScreens: data.savedScreens }
+      : {}),
+    ...(data.screenerState ? { screenerState: data.screenerState } : {}),
+    ...(data.savedStrategies && data.savedStrategies.length > 0
+      ? { savedStrategies: data.savedStrategies }
+      : {}),
+    ...(data.migratedLegacyConfigs ? { migratedLegacyConfigs: true } : {}),
   };
 
   const trySave = (candidate: LocalStoreData): boolean => {
@@ -563,8 +847,212 @@ export function hasExistingStoreData(store: LocalStoreData): boolean {
   return (
     store.watchlist.length > 0 ||
     Object.keys(store.notes).length > 0 ||
-    Object.keys(store.snapshots).length > 0
+    Object.keys(store.snapshots).length > 0 ||
+    (store.savedScreens?.length ?? 0) > 0 ||
+    (store.savedStrategies?.length ?? 0) > 0
   );
+}
+
+/** Persists the current screener filter state in `quanticscreen.v1`. */
+export function saveScreenerState(
+  state: ScreenerFilterState,
+  storage: StorageLike | null = getBrowserStorage()
+): LocalStoreData {
+  const sanitized = sanitizeScreenerFilterState(state);
+  const current = migrateLegacyWatchlist(storage);
+  if (!sanitized) return current;
+
+  const next: LocalStoreData = {
+    ...current,
+    screenerState: sanitized,
+    migratedLegacyWatchlist: true,
+  };
+  writeStore(next, storage);
+  return next;
+}
+
+/** Saves (or overwrites by name) a named screener screen in `quanticscreen.v1`. */
+export function saveNamedScreen(
+  rawName: string,
+  state: ScreenerFilterState,
+  storage: StorageLike | null = getBrowserStorage(),
+  nowIso: string = new Date().toISOString()
+): ValidationResult<SavedScreen> {
+  const validatedName = validateSavedName(rawName);
+  if (!validatedName.ok) return validatedName;
+
+  const sanitizedState = sanitizeScreenerFilterState(state);
+  if (!sanitizedState) {
+    return { ok: false, error: 'Invalid screener state.' };
+  }
+
+  const current = migrateLegacyWatchlist(storage);
+  const existing = current.savedScreens ?? [];
+  const screen: SavedScreen = {
+    name: validatedName.value,
+    state: sanitizedState,
+    updated_at: nowIso,
+  };
+
+  const idx = existing.findIndex((s) => s.name === screen.name);
+  const savedScreens =
+    idx >= 0
+      ? existing.map((s, i) => (i === idx ? screen : s))
+      : [...existing, screen];
+
+  const next: LocalStoreData = {
+    ...current,
+    savedScreens,
+    migratedLegacyWatchlist: true,
+  };
+  writeStore(next, storage);
+  return { ok: true, value: screen };
+}
+
+/** Deletes a saved screener screen by name. */
+export function deleteNamedScreen(
+  name: string,
+  storage: StorageLike | null = getBrowserStorage()
+): LocalStoreData {
+  const current = migrateLegacyWatchlist(storage);
+  const existing = current.savedScreens ?? [];
+  const filtered = existing.filter((s) => s.name !== name);
+  if (filtered.length === existing.length) return current;
+
+  const next: LocalStoreData = {
+    ...current,
+    savedScreens: filtered.length > 0 ? filtered : undefined,
+    migratedLegacyWatchlist: true,
+  };
+  writeStore(next, storage);
+  return next;
+}
+
+function readLegacyBuilderConfigs(storage: StorageLike): SavedBuilderStrategy[] {
+  try {
+    const raw = storage.getItem(LEGACY_CONFIGS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!isPlainObject(parsed)) return [];
+    const out: SavedBuilderStrategy[] = [];
+    const fallbackIso = new Date(0).toISOString();
+    for (const [rawName, rawConfig] of Object.entries(parsed)) {
+      const name = sanitizeSavedName(rawName);
+      if (!name) continue;
+      const config = sanitizeProcessorConfig(rawConfig);
+      if (!config) continue;
+      out.push({ name, config, updated_at: fallbackIso });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * One-time migration from legacy `quanticscreen_configs` into `quanticscreen.v1`.
+ * Preserves any strategies previously saved without resurrecting ones later deleted.
+ */
+export function migrateLegacyBuilderConfigs(
+  storage: StorageLike | null = getBrowserStorage()
+): LocalStoreData {
+  if (!storage) return createEmptyStore();
+
+  const current = migrateLegacyWatchlist(storage);
+  if (current.migratedLegacyConfigs) {
+    return current;
+  }
+
+  const legacyConfigs = readLegacyBuilderConfigs(storage);
+  if (legacyConfigs.length === 0) {
+    let hasStoreKey = false;
+    try {
+      hasStoreKey = storage.getItem(STORAGE_KEY) !== null;
+    } catch {
+      return current;
+    }
+    if (hasStoreKey) {
+      const marked: LocalStoreData = { ...current, migratedLegacyConfigs: true };
+      writeStore(marked, storage);
+      return marked;
+    }
+    return current;
+  }
+
+  const existing = current.savedStrategies ?? [];
+  const existingNames = new Set(existing.map((s) => s.name));
+  const merged = [...existing];
+  for (const strat of legacyConfigs) {
+    if (!existingNames.has(strat.name)) {
+      existingNames.add(strat.name);
+      merged.push(strat);
+    }
+  }
+
+  const next: LocalStoreData = {
+    ...current,
+    savedStrategies: merged.length > 0 ? merged : undefined,
+    migratedLegacyConfigs: true,
+  };
+  writeStore(next, storage);
+  return next;
+}
+
+/** Saves (or overwrites by name) a builder strategy in `quanticscreen.v1`. */
+export function saveBuilderStrategy(
+  rawName: string,
+  rawConfig: unknown,
+  storage: StorageLike | null = getBrowserStorage(),
+  nowIso: string = new Date().toISOString()
+): ValidationResult<SavedBuilderStrategy> {
+  const validatedName = validateSavedName(rawName);
+  if (!validatedName.ok) return validatedName;
+
+  const config = sanitizeProcessorConfig(rawConfig);
+  if (!config) {
+    return { ok: false, error: 'Invalid strategy configuration.' };
+  }
+
+  const current = migrateLegacyBuilderConfigs(storage);
+  const existing = current.savedStrategies ?? [];
+  const strategy: SavedBuilderStrategy = {
+    name: validatedName.value,
+    config,
+    updated_at: nowIso,
+  };
+
+  const idx = existing.findIndex((s) => s.name === strategy.name);
+  const savedStrategies =
+    idx >= 0
+      ? existing.map((s, i) => (i === idx ? strategy : s))
+      : [...existing, strategy];
+
+  const next: LocalStoreData = {
+    ...current,
+    savedStrategies,
+    migratedLegacyConfigs: true,
+  };
+  writeStore(next, storage);
+  return { ok: true, value: strategy };
+}
+
+/** Deletes a saved builder strategy by name. */
+export function deleteBuilderStrategy(
+  name: string,
+  storage: StorageLike | null = getBrowserStorage()
+): LocalStoreData {
+  const current = migrateLegacyBuilderConfigs(storage);
+  const existing = current.savedStrategies ?? [];
+  const filtered = existing.filter((s) => s.name !== name);
+  if (filtered.length === existing.length) return current;
+
+  const next: LocalStoreData = {
+    ...current,
+    savedStrategies: filtered.length > 0 ? filtered : undefined,
+    migratedLegacyConfigs: true,
+  };
+  writeStore(next, storage);
+  return next;
 }
 
 /** Produces a formatted JSON backup string for download. */
@@ -578,6 +1066,13 @@ export function exportStoreToJson(
     watchlist: store.watchlist,
     notes: store.notes,
     snapshots: pruneSnapshotDays(store.snapshots, MAX_SNAPSHOT_DAYS),
+    ...(store.savedScreens && store.savedScreens.length > 0
+      ? { savedScreens: store.savedScreens }
+      : {}),
+    ...(store.screenerState ? { screenerState: store.screenerState } : {}),
+    ...(store.savedStrategies && store.savedStrategies.length > 0
+      ? { savedStrategies: store.savedStrategies }
+      : {}),
   };
   return JSON.stringify(payload, null, 2);
 }
@@ -632,10 +1127,20 @@ export function validateImportJson(
   const hasWatchlist = parsed.watchlist !== undefined;
   const hasNotes = parsed.notes !== undefined;
   const hasSnapshots = parsed.snapshots !== undefined;
-  if (!hasWatchlist && !hasNotes && !hasSnapshots) {
+  const hasSavedScreens = parsed.savedScreens !== undefined;
+  const hasScreenerState = parsed.screenerState !== undefined;
+  const hasSavedStrategies = parsed.savedStrategies !== undefined;
+  if (
+    !hasWatchlist &&
+    !hasNotes &&
+    !hasSnapshots &&
+    !hasSavedScreens &&
+    !hasScreenerState &&
+    !hasSavedStrategies
+  ) {
     return {
       ok: false,
-      error: 'Invalid backup file: must contain watchlist, notes, or snapshots.',
+      error: 'Invalid backup file: must contain watchlist, notes, snapshots, or saved screens.',
     };
   }
 
@@ -768,23 +1273,35 @@ export function validateImportJson(
   }
 
   const prunedSnapshots = pruneSnapshotDays(snapshots, MAX_SNAPSHOT_DAYS);
+  const savedScreens = sanitizeSavedScreens(parsed.savedScreens);
+  const screenerState = sanitizeScreenerFilterState(parsed.screenerState);
+  const savedStrategies = sanitizeSavedStrategies(parsed.savedStrategies);
+
   const data: LocalStoreData = {
     version: STORAGE_VERSION,
     watchlist,
     notes,
     snapshots: prunedSnapshots,
     migratedLegacyWatchlist: true,
+    migratedLegacyConfigs: true,
+    ...(savedScreens.length > 0 ? { savedScreens } : {}),
+    ...(screenerState ? { screenerState } : {}),
+    ...(savedStrategies.length > 0 ? { savedStrategies } : {}),
+  };
+
+  const summary: ImportSummary = {
+    watchlistCount: watchlist.length,
+    notesCount: Object.keys(notes).length,
+    snapshotDays: Object.keys(prunedSnapshots).length,
+    ...(savedScreens.length > 0 ? { savedScreensCount: savedScreens.length } : {}),
+    ...(savedStrategies.length > 0 ? { savedStrategiesCount: savedStrategies.length } : {}),
   };
 
   return {
     ok: true,
     value: {
       data,
-      summary: {
-        watchlistCount: watchlist.length,
-        notesCount: Object.keys(notes).length,
-        snapshotDays: Object.keys(prunedSnapshots).length,
-      },
+      summary,
     },
   };
 }
@@ -801,12 +1318,20 @@ export function importStoreData(
       notes: { ...incoming.notes },
       snapshots: pruneSnapshotDays(incoming.snapshots, MAX_SNAPSHOT_DAYS),
       migratedLegacyWatchlist: true,
+      migratedLegacyConfigs: true,
+      ...(incoming.savedScreens && incoming.savedScreens.length > 0
+        ? { savedScreens: [...incoming.savedScreens] }
+        : {}),
+      ...(incoming.screenerState ? { screenerState: incoming.screenerState } : {}),
+      ...(incoming.savedStrategies && incoming.savedStrategies.length > 0
+        ? { savedStrategies: [...incoming.savedStrategies] }
+        : {}),
     };
     writeStore(next, storage);
     return next;
   }
 
-  const current = migrateLegacyWatchlist(storage);
+  const current = migrateLegacyBuilderConfigs(storage);
 
   // Merge watchlist (preserve existing order, append new)
   const watchlist = [...current.watchlist];
@@ -839,12 +1364,44 @@ export function importStoreData(
     };
   }
 
+  // Merge saved screens by name (newer updated_at wins)
+  const screenMap = new Map<string, SavedScreen>();
+  for (const screen of current.savedScreens ?? []) {
+    screenMap.set(screen.name, screen);
+  }
+  for (const screen of incoming.savedScreens ?? []) {
+    const existing = screenMap.get(screen.name);
+    if (!existing || Date.parse(screen.updated_at) >= Date.parse(existing.updated_at)) {
+      screenMap.set(screen.name, screen);
+    }
+  }
+  const mergedScreens = Array.from(screenMap.values());
+
+  // Merge saved builder strategies by name (newer updated_at wins)
+  const strategyMap = new Map<string, SavedBuilderStrategy>();
+  for (const strat of current.savedStrategies ?? []) {
+    strategyMap.set(strat.name, strat);
+  }
+  for (const strat of incoming.savedStrategies ?? []) {
+    const existing = strategyMap.get(strat.name);
+    if (!existing || Date.parse(strat.updated_at) >= Date.parse(existing.updated_at)) {
+      strategyMap.set(strat.name, strat);
+    }
+  }
+  const mergedStrategies = Array.from(strategyMap.values());
+
+  const mergedScreenerState = incoming.screenerState ?? current.screenerState;
+
   const next: LocalStoreData = {
     version: STORAGE_VERSION,
     watchlist,
     notes,
     snapshots: pruneSnapshotDays(mergedSnapshots, MAX_SNAPSHOT_DAYS),
     migratedLegacyWatchlist: true,
+    migratedLegacyConfigs: true,
+    ...(mergedScreens.length > 0 ? { savedScreens: mergedScreens } : {}),
+    ...(mergedScreenerState ? { screenerState: mergedScreenerState } : {}),
+    ...(mergedStrategies.length > 0 ? { savedStrategies: mergedStrategies } : {}),
   };
   writeStore(next, storage);
   return next;
